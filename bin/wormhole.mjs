@@ -10,16 +10,24 @@ import { fileURLToPath } from 'node:url';
 
 import { STATUS_PATH, VERSION_HEADER, startProxy } from '../lib/proxy.mjs';
 import { SPIRAL_CENTER_ROW, renderSpiral } from '../lib/spiral.mjs';
-import { createLogReader, followAppLogs, prefixFor } from '../lib/watch.mjs';
+import { createLogReader, fitToWidth, followAppLogs, paintApp, prefixFor } from '../lib/watch.mjs';
 import {
   APP_LOGS_DIRECTORY,
+  CODE_DIRECTORY,
   LOG_FILE,
   PROXY_PORT,
   STATE_DIRECTORY,
   appLogFile,
+  appNameFor,
+  appPath,
+  buildAppList,
   codeVersion,
+  isAlive,
+  readApps,
   readRoutes,
+  removeApp,
   removeRoute,
+  writeApp,
   writeRoute,
 } from '../lib/state.mjs';
 
@@ -72,15 +80,29 @@ const CLEAR_LINE_END = '\x1b[K';
 const CLEAR_SCREEN_END = '\x1b[J';
 const QUIT_KEYS = ['q', 'Q', '\u0003'];
 const TOGGLE_LOGS_KEYS = ['l', 'L'];
-const NEXT_APP_KEYS = ['\t', '\x1b[C'];
-const PREVIOUS_APP_KEYS = ['\x1b[Z', '\x1b[D'];
+const LOG_MODE_KEYS = ['\t', '\x1b[Z'];
+const UP_KEYS = ['\x1b[A', 'k'];
+const DOWN_KEYS = ['\x1b[B', 'j'];
+const ENTER_KEYS = ['\r', '\n'];
+const RESTART_APP_KEYS = ['r'];
+const OPEN_APP_KEYS = ['o'];
+const RESTART_PROXY_KEYS = ['R'];
+const HELP_KEYS = ['?'];
+const ESCAPE_KEYS = ['\x1b'];
+const MAX_NUMBERED_APPS = 9;
+const FORGET_KEYS = ['x'];
+const FORGET_CONFIRM_MS = 3000;
+const MESSAGE_MS = 4000;
+const STOP_WAIT_ATTEMPTS = 50;
+const START_TIMEOUT_MS = 60 * 1000;
 const LIVE_LOG_BACKLOG_LINES = 50;
 const LIVE_LOG_BUFFER_LINES = 1000;
 const LIVE_LOG_PREFIX_EXTRA = 6;
 const LIVE_FOOTER_ROWS = 1;
+const LIVE_TOP_PADDING_ROWS = 2;
+const LIVE_MIN_LOG_ROWS = 4;
 const LIVE_FALLBACK_ROWS = 40;
 const LIVE_FALLBACK_COLUMNS = 120;
-const ANSI_PATTERN = /\x1b\[[0-9;?]*[ -\/]*[@-~]/g;
 
 const useColorOutput = () => {
   return Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
@@ -319,9 +341,9 @@ const probeBase = (port) => {
   });
 };
 
-const readDevScript = () => {
+const readDevScript = (directory = '.') => {
   try {
-    const packageJson = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+    const packageJson = JSON.parse(fs.readFileSync(path.join(directory, 'package.json'), 'utf8'));
 
     return packageJson.scripts?.dev ?? '';
   } catch {
@@ -397,14 +419,14 @@ const announceWhenReady = async (params) => {
       directory: process.cwd(),
     });
 
-    console.log(`\n  ${color.badge('wormhole ready')}  ${color.bold(color.green(proxyUrl(base)))}  ${color.dim('(use this, not the Local URL above)')}\n`);
+    console.log(`\n  ${color.badge('wormhole ready')}  ${color.bold(color.green(proxyUrl(appPath(base))))}  ${color.dim('(use this, not the Local URL above)')}\n`);
 
     if (sharedWith) {
       console.log(color.yellow(`  ${sharedWith.name} also uses ${base}. This app takes it over until it stops.\n`));
     }
 
     if (opensBrowser) {
-      openBrowser(proxyUrl(base));
+      openBrowser(proxyUrl(appPath(base)));
     }
 
     return;
@@ -427,7 +449,12 @@ const runApp = async (fallback) => {
 
   await ensureProxy();
 
-  const name = path.basename(process.cwd()).replace(/[^\w.-]/g, '-');
+  const name = appNameFor(process.cwd());
+
+  writeApp({
+    name,
+    directory: process.cwd(),
+  });
   const port = await findFreePort();
   const command = `${devScript.replace(/--port[= ]\d+/g, '').replace(/--strictPort\b/g, '')} --port ${port} --strictPort`;
 
@@ -459,7 +486,7 @@ const runApp = async (fallback) => {
     log.write(chunk);
   };
 
-  const forcedColor = process.stdout.isTTY && !process.env.NO_COLOR ? { FORCE_COLOR: '1' } : {};
+  const forcedColor = process.env.NO_COLOR ? {} : { FORCE_COLOR: '1' };
 
   const child = spawn(command, {
     shell: true,
@@ -502,6 +529,50 @@ const runApp = async (fallback) => {
   });
 };
 
+const startAppInBackground = (directory) => {
+  const child = spawn(process.execPath, [SCRIPT_PATH, 'run'], {
+    cwd: directory,
+    detached: true,
+    stdio: 'ignore',
+  });
+
+  child.unref();
+
+  return child.pid;
+};
+
+const stopAppProcess = (pid) => {
+  try {
+    process.kill(pid, 'SIGTERM');
+  } catch {
+    return;
+  }
+};
+
+const waitForExit = async (pid) => {
+  for (let attempt = 0; attempt < STOP_WAIT_ATTEMPTS && isAlive(pid); attempt++) {
+    await sleep(POLL_MS);
+  }
+};
+
+const addCommand = () => {
+  const directory = path.resolve(process.argv[3] ?? '.');
+  const devScript = readDevScript(directory);
+
+  if (!devScript.startsWith('vite')) {
+    fail(`${directory} has no Vite dev script in package.json`);
+  }
+
+  const name = appNameFor(directory);
+
+  writeApp({
+    name,
+    directory,
+  });
+
+  say(`added ${color.bold(name)}. Start it from ${color.bold('wormhole')} with enter.`);
+};
+
 const formatUptime = (startedAt) => {
   const minutes = Math.floor((Date.now() - startedAt) / (60 * 1000));
 
@@ -514,13 +585,13 @@ const formatUptime = (startedAt) => {
 
 const routeLines = (routes) => {
   const width = Math.max(...routes.map((route) => {
-    return proxyUrl(route.base).length;
+    return proxyUrl(appPath(route.base)).length;
   }));
 
   return routes.map((route) => {
     const details = color.dim(`:${route.port}  up ${formatUptime(route.startedAt)}`);
 
-    return `  ${color.green(proxyUrl(route.base).padEnd(width))}  ${route.name.padEnd(ROUTE_NAME_WIDTH)} ${details}`;
+    return `  ${color.green(proxyUrl(appPath(route.base)).padEnd(width))}  ${route.name.padEnd(ROUTE_NAME_WIDTH)} ${details}`;
   });
 };
 
@@ -568,9 +639,25 @@ const proxyStateLine = (probe) => {
   return color.green('proxy running');
 };
 
-const stripAnsi = (text) => {
-  return text.replace(ANSI_PATTERN, '');
+const STATUS_MARKS = {
+  running: color.green('●'),
+  starting: color.yellow('◌'),
+  stopped: color.dim('○'),
 };
+
+const HELP_LINES = [
+  ['↑ ↓  or  k j', 'select an app'],
+  ['1 to 9', 'jump to an app'],
+  ['enter', 'start or stop the selected app'],
+  ['r', 'restart the selected app'],
+  ['o', 'open the selected app in the browser'],
+  ['x  then  x', 'forget the selected app (it must be stopped)'],
+  ['tab', 'logs for every app, or only the selected one'],
+  ['l', 'show or hide logs'],
+  ['R', 'restart the proxy'],
+  ['?  or  esc', 'show or hide this help'],
+  ['q', 'quit (apps keep running, `wormhole stop` stops them)'],
+];
 
 const liveCommand = async () => {
   if (!process.stdout.isTTY) {
@@ -580,9 +667,15 @@ const liveCommand = async () => {
 
   let rotation = 0;
   let routes = readRoutes();
+  let apps = readApps();
   let probe = await probeProxy();
-  let selectedName = null;
+  let selectedIndex = 0;
   let showLogs = true;
+  let showHelp = false;
+  let logMode = 'all';
+  let message = null;
+  let pendingForget = null;
+  const starting = new Map();
   const logBuffer = [];
 
   const readLogs = createLogReader({
@@ -593,7 +686,7 @@ const liveCommand = async () => {
         logBuffer.push({
           name,
           colorIndex,
-          text: stripAnsi(line),
+          text: line,
         });
       }
 
@@ -601,74 +694,249 @@ const liveCommand = async () => {
     },
   });
 
+  const appList = () => {
+    return buildAppList({
+      apps,
+      routes,
+      startingNames: [...starting.keys()],
+    });
+  };
+
+  const selectedApp = () => {
+    const list = appList();
+
+    selectedIndex = Math.min(selectedIndex, Math.max(0, list.length - 1));
+
+    return list[selectedIndex];
+  };
+
+  const flash = (text) => {
+    message = {
+      text,
+      until: Date.now() + MESSAGE_MS,
+    };
+  };
+
   const refresh = async () => {
     routes = readRoutes();
+    apps = readApps();
     probe = await probeProxy();
+
+    for (const [name, attempt] of starting) {
+      const isRunning = routes.some((route) => {
+        return route.name === name;
+      });
+      const hasFailed = !isAlive(attempt.pid) || Date.now() - attempt.startedAt > START_TIMEOUT_MS;
+
+      if (isRunning) {
+        starting.delete(name);
+        flash(`${name} is up`);
+        continue;
+      }
+
+      if (hasFailed) {
+        starting.delete(name);
+        flash(`${name} did not start, check its logs`);
+      }
+    }
   };
 
-  const appKeyLine = () => {
-    const keys = routes.map((route, index) => {
-      const label = `${index + 1} ${route.name}`;
-
-      return route.name === selectedName ? color.bold(color.green(label)) : label;
+  const startApp = (app) => {
+    starting.set(app.name, {
+      pid: startAppInBackground(app.directory),
+      startedAt: Date.now(),
     });
-    const allLabel = selectedName === null ? color.bold(color.green('0 all')) : '0 all';
+    flash(`starting ${app.name}...`);
+  };
 
-    if (!showLogs) {
-      return `  ${color.dim('logs hidden, press l to show')}`;
+  const stopApp = async (app) => {
+    flash(`stopping ${app.name}...`);
+    stopAppProcess(app.route.pid);
+    await waitForExit(app.route.pid);
+    await refresh();
+    flash(`${app.name} stopped`);
+  };
+
+  const toggleApp = async (app) => {
+    if (app.status === 'running') {
+      await stopApp(app);
+      return;
     }
 
-    return `  ${color.dim('logs:')} ${[allLabel, ...keys].join(color.dim('  ·  '))}`;
+    if (app.status === 'stopped') {
+      startApp(app);
+    }
   };
 
-  const logLines = (rowCount) => {
+  const restartApp = async (app) => {
+    if (app.status !== 'running') {
+      startApp(app);
+      return;
+    }
+
+    await stopApp(app);
+    startApp(app);
+  };
+
+  const openApp = (app) => {
+    if (app.status !== 'running') {
+      flash(`${app.name} isn't running`);
+      return;
+    }
+
+    openBrowser(proxyUrl(appPath(app.route.base)));
+    flash(`opened ${proxyUrl(appPath(app.route.base))}`);
+  };
+
+  const forgetApp = (app) => {
+    if (app.status !== 'stopped') {
+      flash(`stop ${app.name} before forgetting it`);
+      return;
+    }
+
+    const isConfirmed = pendingForget?.name === app.name && Date.now() < pendingForget.until;
+
+    if (!isConfirmed) {
+      pendingForget = {
+        name: app.name,
+        until: Date.now() + FORGET_CONFIRM_MS,
+      };
+      flash(`press x again to forget ${app.name}`);
+      return;
+    }
+
+    pendingForget = null;
+    removeApp(app.name);
+    apps = readApps();
+    flash(`forgot ${app.name}. Running pnpm dev in its folder adds it back`);
+  };
+
+  const restartProxy = async () => {
+    flash('restarting the proxy...');
+    await stopProxy();
+    await launchProxy();
+    await refresh();
+    flash('proxy restarted');
+  };
+
+  const appRows = (list) => {
+    if (list.length === 0) {
+      return [color.dim('  no apps yet. Run pnpm dev in a Vite app, or wormhole add in its folder')];
+    }
+
+    const nameWidth = Math.max(...list.map((app) => {
+      return app.name.length;
+    }));
+
+    return list.map((app, index) => {
+      const isSelected = index === selectedIndex;
+      const pointer = isSelected ? color.bold('▸') : ' ';
+      const number = index < MAX_NUMBERED_APPS ? String(index + 1) : ' ';
+      const painted = paintApp(app.name.padEnd(nameWidth), index);
+      const name = isSelected ? color.bold(painted) : painted;
+      const details = app.route
+        ? `${proxyUrl(appPath(app.route.base))}  ${color.dim(`:${app.route.port}  up ${formatUptime(app.route.startedAt)}`)}`
+        : color.dim(app.status);
+
+      return `  ${pointer} ${color.dim(number)} ${STATUS_MARKS[app.status]} ${name}  ${details}`;
+    });
+  };
+
+  const logTitle = (app) => {
+    if (!showLogs) {
+      return color.dim('  logs hidden, press l to show');
+    }
+
+    if (logMode === 'selected' && app) {
+      return `  ${color.dim('logs:')} ${color.bold(app.name)} ${color.dim('(tab for every app)')}`;
+    }
+
+    return `  ${color.dim('logs:')} ${color.bold('every app')} ${color.dim('(tab for the selected app)')}`;
+  };
+
+  const logLines = (params) => {
+    const {
+      rowCount,
+      app,
+      columns,
+      list,
+    } = params;
+
     if (rowCount <= 0 || !showLogs) {
       return [];
     }
 
     const visible = logBuffer.filter((entry) => {
-      return selectedName === null || entry.name === selectedName;
+      return logMode === 'all' || entry.name === app?.name;
     }).slice(-rowCount);
 
     const width = Math.max(0, ...visible.map((entry) => {
       return entry.name.length;
     }));
-    const textWidth = Math.max(0, (process.stdout.columns ?? LIVE_FALLBACK_COLUMNS) - width - LIVE_LOG_PREFIX_EXTRA);
+    const textWidth = Math.max(0, columns - width - LIVE_LOG_PREFIX_EXTRA);
 
     return visible.map((entry) => {
+      const listIndex = list.findIndex((listed) => {
+        return listed.name === entry.name;
+      });
       const prefix = prefixFor({
         name: entry.name,
-        colorIndex: entry.colorIndex,
+        colorIndex: listIndex === -1 ? entry.colorIndex : listIndex,
         width,
       });
 
-      return `  ${prefix} ${entry.text.slice(0, textWidth)}`;
+      return `  ${prefix} ${fitToWidth(entry.text, textWidth)}`;
+    });
+  };
+
+  const helpRows = () => {
+    return HELP_LINES.map(([keys, action]) => {
+      return `  ${color.bold(keys.padEnd(14))} ${action}`;
     });
   };
 
   const draw = () => {
-    const runningApps = routes.length > 0 ? routeLines(routes) : [color.dim('  no apps running yet, run pnpm dev in a Vite app')];
+    const list = appList();
+    const app = selectedApp();
+    const columns = process.stdout.columns ?? LIVE_FALLBACK_COLUMNS;
+    const hasMessage = message && Date.now() < message.until;
 
-    const top = [
-      '',
+    const rows = process.stdout.rows ?? LIVE_FALLBACK_ROWS;
+    const banner = [
+      ...Array(LIVE_TOP_PADDING_ROWS).fill(''),
       ...bannerLines({
         rotation,
         caption: TAGLINE,
         useColor: true,
       }),
+    ];
+    const compactHeader = ['', `  ${color.bold('w o r m h o l e')}  ${color.dim(`${TAGLINE}  ·  ${proxyUrl()}`)}`];
+    const details = [
       '',
       `  ${proxyStateLine(probe)}`,
       '',
-      ...runningApps,
+      ...appRows(list),
       '',
-      appKeyLine(),
+      hasMessage ? `  ${color.yellow(message.text)}` : '',
+      showHelp ? `  ${color.bold('keys')}` : logTitle(app),
       '',
     ];
-    const footer = color.dim('  q quit  ·  l logs on/off  ·  ← → or tab cycle apps  ·  0-9 pick');
-    const logRows = (process.stdout.rows ?? LIVE_FALLBACK_ROWS) - top.length - LIVE_FOOTER_ROWS;
-    const logs = logLines(logRows);
-    const padding = Array(Math.max(0, logRows - logs.length)).fill('');
-    const lines = [...top, ...logs, ...padding, footer];
+    const fitsBanner = rows - banner.length - details.length - LIVE_FOOTER_ROWS >= LIVE_MIN_LOG_ROWS;
+    const top = [...(fitsBanner ? banner : compactHeader), ...details];
+    const footer = color.dim('  ↑↓ select · enter start/stop · r restart · o open · x forget · tab logs · ? help · q quit');
+    const bodyRows = rows - top.length - LIVE_FOOTER_ROWS;
+    const body = showHelp
+      ? helpRows().slice(0, Math.max(0, bodyRows))
+      : logLines({
+        rowCount: bodyRows,
+        app,
+        columns,
+        list,
+      });
+    const padding = Array(Math.max(0, bodyRows - body.length)).fill('');
+    const lines = [...top, ...body, ...padding, footer].slice(-rows).map((line) => {
+      return fitToWidth(line, columns - 1);
+    });
 
     process.stdout.write(`${CURSOR_HOME}${lines.join(`${CLEAR_LINE_END}\n`)}${CLEAR_LINE_END}${CLEAR_SCREEN_END}`);
   };
@@ -677,19 +945,31 @@ const liveCommand = async () => {
     process.exit(0);
   };
 
-  const cycleApp = (step) => {
-    const choices = [null, ...routes.map((route) => {
-      return route.name;
-    })];
-    const current = Math.max(0, choices.indexOf(selectedName));
+  const moveSelection = (step) => {
+    const count = appList().length;
 
-    selectedName = choices[(current + step + choices.length) % choices.length];
-    showLogs = true;
+    if (count === 0) {
+      return;
+    }
+
+    selectedIndex = (selectedIndex + step + count) % count;
   };
 
-  const handleKey = (key) => {
+  const handleKey = async (key) => {
+    const app = selectedApp();
+
     if (QUIT_KEYS.includes(key)) {
       quit();
+      return;
+    }
+
+    if (HELP_KEYS.includes(key)) {
+      showHelp = !showHelp;
+      return;
+    }
+
+    if (ESCAPE_KEYS.includes(key)) {
+      showHelp = false;
       return;
     }
 
@@ -698,30 +978,54 @@ const liveCommand = async () => {
       return;
     }
 
-    if (NEXT_APP_KEYS.includes(key)) {
-      cycleApp(1);
+    if (LOG_MODE_KEYS.includes(key)) {
+      logMode = logMode === 'all' ? 'selected' : 'all';
+      showLogs = true;
       return;
     }
 
-    if (PREVIOUS_APP_KEYS.includes(key)) {
-      cycleApp(-1);
+    if (UP_KEYS.includes(key)) {
+      moveSelection(-1);
       return;
     }
 
-    if (!/^[0-9]$/.test(key)) {
+    if (DOWN_KEYS.includes(key)) {
+      moveSelection(1);
       return;
     }
 
-    const index = Number(key);
-
-    showLogs = true;
-
-    if (index === 0) {
-      selectedName = null;
+    if (/^[1-9]$/.test(key)) {
+      selectedIndex = Math.min(Number(key) - 1, Math.max(0, appList().length - 1));
       return;
     }
 
-    selectedName = routes[index - 1]?.name ?? selectedName;
+    if (RESTART_PROXY_KEYS.includes(key)) {
+      await restartProxy();
+      return;
+    }
+
+    if (!app) {
+      return;
+    }
+
+    if (ENTER_KEYS.includes(key)) {
+      await toggleApp(app);
+      return;
+    }
+
+    if (RESTART_APP_KEYS.includes(key)) {
+      await restartApp(app);
+      return;
+    }
+
+    if (OPEN_APP_KEYS.includes(key)) {
+      openApp(app);
+      return;
+    }
+
+    if (FORGET_KEYS.includes(key)) {
+      forgetApp(app);
+    }
   };
 
   process.on('exit', () => {
@@ -753,9 +1057,21 @@ const liveCommand = async () => {
 };
 
 const stopCommand = async () => {
-  const stopped = await stopProxy();
+  const routes = readRoutes();
 
-  say(stopped ? 'proxy stopped. Running apps stay up and come back on the next start.' : 'proxy was not running');
+  for (const route of routes) {
+    stopAppProcess(route.pid);
+  }
+
+  for (const route of routes) {
+    await waitForExit(route.pid);
+  }
+
+  const stopped = await stopProxy();
+  const appWord = routes.length === 1 ? 'app' : 'apps';
+  const appNote = routes.length > 0 ? `stopped ${routes.length} ${appWord}, ` : '';
+
+  say(`${appNote}${stopped ? 'proxy stopped' : 'proxy was not running'}`);
 };
 
 const restartCommand = async () => {
@@ -863,6 +1179,42 @@ const installCommand = () => {
   say(`run ${color.bold(`exec ${shellName()}`)} (or open a new terminal), then ${color.bold('pnpm dev')} in any Vite app`);
 };
 
+const forgetCommand = () => {
+  const name = process.argv[3];
+
+  if (!name) {
+    fail('usage: wormhole forget <app>');
+  }
+
+  const isKnown = readApps().some((app) => {
+    return app.name === name;
+  });
+
+  if (!isKnown) {
+    fail(`no app named ${name}. See the list in wormhole.`);
+  }
+
+  removeApp(name);
+  say(`forgot ${color.bold(name)}`);
+};
+
+const updateCommand = () => {
+  const folder = CODE_DIRECTORY.replace(os.homedir(), '~');
+  const localChanges = runQuietly('git', ['-C', CODE_DIRECTORY, 'status', '--porcelain']);
+
+  if (localChanges) {
+    fail(`${folder} has local changes, so it can't be updated safely. Commit or discard them, then run wormhole update again.`);
+  }
+
+  try {
+    execFileSync('git', ['-C', CODE_DIRECTORY, 'pull', '--ff-only', '--no-rebase'], { stdio: 'inherit' });
+  } catch {
+    fail(`git pull failed in ${folder}. Fix it there, then run wormhole update again.`);
+  }
+
+  execFileSync(process.execPath, [SCRIPT_PATH, 'install'], { stdio: 'inherit' });
+};
+
 const uninstallCommand = async () => {
   const rcFile = shellRcFile();
 
@@ -878,13 +1230,16 @@ const uninstallCommand = async () => {
 const HELP = `
 ${color.bold('wormhole')}  run every Vite app on ${proxyUrl()}, routed by base path
 
+  ${color.bold('wormhole')}            open the control center: start, stop, restart and open apps, read their logs (? for keys)
   ${color.bold('pnpm dev')}            start the app in this folder through wormhole (npm run dev, yarn dev too)
-  ${color.bold('wormhole')}            open the live screen: spinning wormhole, running apps and their logs (l toggles logs, tab or arrows cycle apps, q quits)
+  ${color.bold('wormhole add [dir]')}  remember an app so the control center can start it
+  ${color.bold('wormhole forget <app>')} remove an app from the control center list
   ${color.bold('wormhole status')}     show the proxy and every running app
+  ${color.bold('wormhole stop')}       stop every running app and the proxy
   ${color.bold('wormhole restart')}    restart the proxy (running apps keep their routes)
-  ${color.bold('wormhole stop')}       stop the proxy and free port ${PROXY_PORT}
   ${color.bold('wormhole watch')}      follow every app's output in one place (or name apps: wormhole watch web admin)
   ${color.bold('wormhole logs')}       follow the proxy log
+  ${color.bold('wormhole update')}     pull the latest wormhole and refresh the shell hook
   ${color.bold('wormhole install')}    add the shell hook to your shell rc file
   ${color.bold('wormhole uninstall')}  remove the shell hook and stop the proxy
 
@@ -897,6 +1252,9 @@ const commands = {
     return runApp(process.argv.slice(3));
   },
   live: liveCommand,
+  add: addCommand,
+  forget: forgetCommand,
+  update: updateCommand,
   help: () => {
     console.log(HELP);
   },
