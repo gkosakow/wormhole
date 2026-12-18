@@ -1,16 +1,30 @@
 {
-  "name": "devproxy",
+  "name": "wormhole",
   "version": "1.0.0",
   "private": true,
-  "description": "Run every Vite app on localhost:3000 at once, routed by base path",
+  "description": "Run multiple local apps on one port",
+  "license": "MIT",
   "type": "module",
   "bin": {
-    "devproxy": "bin/devproxy.mjs"
+    "wormhole": "bin/wormhole.mjs"
   },
   "scripts": {
     "test": "node --test"
   },
   "engines": {
     "node": ">=20"
-  }
+  },
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "keywords": [
+    "vite",
+    "proxy",
+    "localhost",
+    "dev-server",
+    "reverse-proxy",
+    "monorepo",
+    "oauth"
+  ]
 }
