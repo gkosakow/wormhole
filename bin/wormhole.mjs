@@ -450,6 +450,13 @@ const runApp = async (fallback) => {
   await ensureProxy();
 
   const name = appNameFor(process.cwd());
+  const alreadyRunning = readRoutes().find((route) => {
+    return route.name === name;
+  });
+
+  if (alreadyRunning) {
+    fail(`${name} is already running at ${proxyUrl(appPath(alreadyRunning.base))} (pid ${alreadyRunning.pid}). Stop that one first.`);
+  }
 
   writeApp({
     name,
