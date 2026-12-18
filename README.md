@@ -14,178 +14,125 @@
      ⠋⠋⠋⠋⠋⠙⠙⠙⠙⠙⠛⠛⠛
 ```
 
-Run every Vite app at once on one port. Each app gets its own path on `http://localhost:3000`, and login keeps working because every app shares one origin.
+Run every Vite app at once on one port, each at its own path. Login keeps working because every app shares one origin.
 
 ```
-localhost:3000/web      -> ~/code/web
-localhost:3000/admin    -> ~/code/admin
-localhost:3000/docs     -> ~/code/docs
-localhost:3000/         -> ~/code/landing
+localhost:3000/          -> landing
+localhost:3000/admin/    -> admin
+localhost:3000/docs/     -> docs
 ```
 
 TODO: add a GIF of the control center here.
 
 ## Why
 
-Running several frontends locally usually means juggling ports: one app on 3000, the next on 3001, then 5173. That breaks anything tied to an exact origin. OAuth providers like Auth0, Okta and Cognito only redirect to allowed URLs, and most of them can't wildcard `localhost` ports or subdomains. Cookies and CORS rules split the same way.
+Running several frontends locally usually means one port per app. Anything tied to an exact origin then breaks: OAuth redirects (Auth0, Okta, Cognito), cookies and CORS. wormhole puts every app behind one origin, routed by path, without changing the apps.
 
-wormhole puts every app behind one origin, routed by path, the way many production setups serve several apps from one domain. Nothing in the apps changes, and `pnpm dev` works as before. Running `wormhole` opens a control center that starts and stops apps and shows their logs in one terminal.
+## Install
 
-## Installing
+Needs Node 20 or later, on macOS or Linux.
 
-Needs Node 20 or later on macOS or Linux.
+```sh
+git clone https://github.com/gkosakow/wormhole.git ~/wormhole
+node ~/wormhole/bin/wormhole.mjs install
+exec zsh
+```
 
-1. Clone the repo anywhere and run its installer:
+`exec zsh` reloads the shell (use `exec bash` for bash). To check the install, run `type wormhole`. It prints `wormhole is a shell function`.
 
-   ```sh
-   git clone https://github.com/gkosakow/wormhole.git ~/wormhole
-   node ~/wormhole/bin/wormhole.mjs install
-   ```
+## Set up each app
 
-2. Run `exec zsh` (or `exec bash`) to reload the shell, or open a new terminal.
+Give each app its own Vite `base`, for example `base: '/admin/'` in `vite.config.ts`. One app can keep the default `/`.
 
-To check the install, run `type wormhole`. It prints `wormhole is a shell function`.
+## Run apps
 
-## Running apps
+**From the control center:**
 
-Each app needs its own Vite `base`, like `base: '/admin/'` in `vite.config.ts`. One app can keep the default `/`.
+1. Run `wormhole add` in each app's folder, once.
+2. Run `wormhole`.
+3. Pick an app with `↑` `↓` and press `enter` to start it. Press `o` to open it in the browser.
 
-### From the control center
+**From a terminal tab:** run `pnpm dev` in the app's folder, as usual. Open the URL on the green **wormhole ready** line. `npm run dev` and `yarn dev` work too.
 
-1. Register each app once: run `wormhole add` in its folder. Running `pnpm dev` there also registers it.
-2. Run `wormhole`. The control center lists every registered app.
-3. Select an app with `↑` and `↓`, then press `enter` to start it. Its logs appear below the list.
-4. Press `o` to open the selected app in the browser.
+Both ways work together. Apps started in a tab show up in the control center, and apps keep running after the control center closes. `wormhole stop` stops everything.
 
-Each row shows the app's number (the key that jumps to it), its state and its URL:
+Ignore the `Local:` URL Vite prints. It skips wormhole, so login won't work there.
+
+## Control center
 
 ```
 ▸ 1 ● admin    http://localhost:3000/admin/  :52066  up 4m
   2 ◌ docs     starting
-  3 ○ web      stopped
+  3 ○ landing  stopped
 ```
 
-`●` means running, `◌` starting, and `○` stopped. Each app has its own color, and its log lines use the same color, so a log line is easy to match to its app.
+`●` running, `◌` starting, `○` stopped. Each app's log lines use the same color as its name.
 
-Apps keep running after the control center closes. `wormhole stop` stops every app and the proxy.
-
-### From a terminal tab
-
-1. In an app's folder, run `pnpm dev`. `npm run dev` and `yarn dev` work too.
-2. Wait for the green **wormhole ready** line.
-3. Open the URL on that line, for example `http://localhost:3000/admin/`.
-
-Apps started this way show up in the control center too, and can be stopped from there.
-
-Vite also prints a `Local:` URL, but that one bypasses wormhole and its origin doesn't match the others. Apps that open a browser on start open the wormhole URL instead.
-
-## Control center keys
-
-| Key | What it does |
+| Key | Action |
 | --- | --- |
-| `↑` `↓` or `k` `j` | Selects an app |
-| `1` to `9` | Jumps to an app |
-| `enter` | Starts or stops the selected app |
-| `r` | Restarts the selected app |
-| `o` | Opens the selected app in the browser |
-| `x` then `x` | Forgets the selected app. It has to be stopped first |
-| `tab` | Switches the logs between every app and the selected app |
-| `l` | Shows or hides the logs |
-| `R` | Restarts the proxy |
-| `?` | Shows every key. `esc` or `?` closes it |
-| `q` | Quits. Apps keep running |
+| `↑` `↓` or `k` `j` | Select an app |
+| `1` to `9` | Jump to an app |
+| `enter` | Start or stop the app |
+| `r` | Restart the app |
+| `o` | Open the app in the browser |
+| `x` then `x` | Forget the app (stop it first) |
+| `tab` | Logs for every app, or only the selected one |
+| `l` | Show or hide logs |
+| `R` | Restart the proxy |
+| `?` | Show all keys (`esc` closes) |
+| `q` | Quit (apps keep running) |
 
 ## Commands
 
-| Command | What it does |
+| Command | Action |
 | --- | --- |
-| `wormhole` | Opens the control center |
-| `wormhole add [folder]` | Registers an app so the control center can start it |
-| `wormhole forget <app>` | Removes an app from the control center list |
-| `wormhole status` | Lists running apps and their URLs |
-| `wormhole stop` | Stops every running app and the proxy |
-| `wormhole restart` | Restarts the proxy. Running apps keep their routes |
-| `wormhole watch` | Follows every app's output in one terminal, each line labeled with its app |
-| `wormhole watch web admin` | Follows only the apps named |
-| `wormhole logs` | Shows the proxy's own log |
-| `wormhole update` | Pulls the latest wormhole and refreshes the shell hook |
-| `wormhole uninstall` | Removes the shell hook and stops the proxy |
-| `WORMHOLE=0 pnpm dev` | Runs one app without wormhole |
+| `wormhole` | Open the control center |
+| `wormhole add [folder]` | Register an app |
+| `wormhole forget <app>` | Unregister an app |
+| `wormhole status` | List running apps and their URLs |
+| `wormhole stop` | Stop every app and the proxy |
+| `wormhole restart` | Restart the proxy |
+| `wormhole watch [app...]` | Follow app output in this terminal |
+| `wormhole logs` | Follow the proxy's own log |
+| `wormhole update` | Pull the latest version |
+| `wormhole uninstall` | Remove wormhole from the shell |
+| `WORMHOLE=0 pnpm dev` | Run one app without wormhole |
 
-## When something goes wrong
+## Troubleshooting
 
-| Message | What to do |
+| Problem | Fix |
 | --- | --- |
-| `port 3000 is taken by something that is not wormhole` | Another process holds the port, often an app started from an editor's run button. The message names it. Stop it and try again. |
-| `This terminal has an outdated wormhole hook` | Run `exec zsh`, or open a new terminal tab. |
-| `Port 3000 is in use, trying another one` from Vite | The tab was opened before install. Run `exec zsh`, or open a new tab. |
-| `<app> is not responding`, in the browser | The app is still starting or has crashed. Its logs in the control center show which. |
-| Login lands in the wrong app | Two logins were in progress at once. Finish one before starting the next. |
-
-## Updating
-
-```sh
-wormhole update
-```
-
-It pulls the latest code and refreshes the shell hook. Run `exec zsh` in open tabs afterwards. The proxy restarts with the new code the next time an app starts.
+| `port 3000 is taken by something that is not wormhole` | Another process holds the port, often an app started from an editor. The message names it. Stop it and retry. |
+| Vite says `Port 3000 is in use`, or `outdated wormhole hook` appears | The terminal predates the install or update. Run `exec zsh`. |
+| `<app> is not responding` in the browser | The app is still starting or crashed. Check its logs in the control center. |
+| Login lands in the wrong app | Two logins ran at once. Finish one before starting the next. |
 
 ## How it works
 
-### The shell hook
+- **Shell hook.** `install` adds a block to `~/.zshrc` (or `~/.bashrc`) that wraps `npm`, `pnpm` and `yarn`. A `dev` command in a repo whose `dev` script starts with `vite` goes through wormhole. Everything else runs untouched.
+- **Starting an app.** wormhole starts the proxy on port 3000 if needed, runs Vite on a random free port, and asks Vite for `/` to learn its base from the redirect. No config is parsed. Output goes to `~/.wormhole/logs/<app>.log`.
+- **Routing.** Requests go to the app with the longest matching base. A base without its slash, like `/admin`, redirects to `/admin/`. An OAuth return to `/?code=...` goes to the app last opened in the browser. Anything else goes to the app with base `/`.
+- **Remembering apps.** Each registered app is a file in `~/.wormhole/apps/` holding its folder path, so the list survives reboots.
+- **Security.** The proxy only listens on `127.0.0.1` and `::1`, rejects requests whose `Host` isn't localhost (which blocks DNS rebinding), and refuses websockets from other sites.
+- **Self-update.** The proxy restarts itself when its code changes. Running apps keep their routes.
 
-`wormhole install` adds a block to `~/.zshrc` (or `~/.bashrc`), marked with `# >>> wormhole >>>`. The block defines shell functions: `wormhole` runs `node bin/wormhole.mjs`, and `npm`, `pnpm` and `yarn` wrap the real tools. Shells check functions before programs, so `pnpm dev` reaches wormhole first. Every other command passes straight through, and repos whose `dev` script doesn't start with `vite` run unchanged.
-
-### Remembered apps
-
-Each app wormhole has seen gets a file in `~/.wormhole/apps/`, named after the app's folder and holding its path. `pnpm dev` and `wormhole add` create it, and `wormhole forget` or `x` in the control center removes it. The file outlives the app, so the control center lists every app across reboots. Apps whose folder no longer exists drop out of the list.
-
-### Starting an app
-
-When `pnpm dev` runs in a Vite repo, or the control center starts an app, wormhole:
-
-1. Starts the proxy on port 3000, unless it's already running.
-2. Starts Vite on a random free port, replacing any `--port` in the script. Output goes to the terminal, if there is one, and to `~/.wormhole/logs/<app>.log`.
-3. Asks Vite for `/`. Vite redirects to its base path, such as `/admin/`, and that's how wormhole learns where the app lives. No config is parsed.
-4. Saves the route in `~/.wormhole/routes/`, with the process ID of the app's runner. The route is deleted when the app stops.
-
-The control center starts apps in the background, detached from any terminal. Stopping an app sends its runner a `SIGTERM`, which passes it on to Vite.
-
-### Routing
-
-| Request | Where it goes |
-| --- | --- |
-| A path under an app's base, like `/admin/...` | That app (the longest matching base wins) |
-| The base without its slash, like `/admin` | A redirect to `/admin/`, since Vite only serves the slashed form |
-| An OAuth return to the root, `/?code=...` or `/?error=...` | The app last opened in the browser |
-| Anything else | The app with base `/`, then the app last opened, then the newest app |
-
-Two apps with the same base can't both be reached. The one started last wins, and a warning prints.
-
-### Security
-
-The proxy listens on `127.0.0.1` and `::1` only. It rejects requests whose `Host` isn't `localhost`, `127.0.0.1` or `[::1]`, which blocks DNS rebinding, and it refuses websockets opened from other sites. App logs in `~/.wormhole/logs/` are readable only by their owner.
-
-### Updating itself
-
-The proxy reports a hash of its own code. When that hash changes, the next `pnpm dev` restarts the proxy. Apps already running keep their routes.
+Two apps with the same base can't both be reached. The newest one wins, and a warning prints.
 
 ## Settings
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `WORMHOLE_PORT` | `3000` | Port the proxy listens on |
-| `WORMHOLE_HOME` | `~/.wormhole` | Registered apps, routes, logs and proxy state |
+| `WORMHOLE_PORT` | `3000` | Proxy port |
+| `WORMHOLE_HOME` | `~/.wormhole` | Apps, routes, logs and state |
 
 ## Limits
 
-- Vite only. Other dev servers run unchanged, without the proxy.
-- macOS and Linux. It relies on `lsof`, and on `open` or `xdg-open` for browsers.
-- One proxy per machine user, on one port.
+- Vite apps only. Other dev servers run normally, without the proxy.
+- macOS and Linux only.
 
 ## Development
 
-The commands live in `bin/wormhole.mjs`, the proxy server in `lib/proxy.mjs`, routing in `lib/state.mjs`, log following in `lib/watch.mjs`, and the spiral in `lib/spiral.mjs`. There are no dependencies. Tests run with `npm test`.
+No dependencies. Tests run with `npm test`. The commands live in `bin/wormhole.mjs`, and the rest in `lib/`: `proxy.mjs` (server), `state.mjs` (routing and app list), `watch.mjs` (logs) and `spiral.mjs` (the art).
 
 ## License
 
