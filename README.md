@@ -49,6 +49,14 @@ node ~/wormhole/bin/wormhole.mjs install
 
 `wormhole update` works either way: it reinstalls from GitHub for an npm install, or runs `git pull` for a clone.
 
+## Services
+
+Any repo whose `dev` script doesn't start with `vite` (an API, a gateway, a worker) runs as a **service**. It shows up in the control center with its logs, and starts and stops like an app, but keeps its own port and skips the proxy. wormhole finds the port by watching what the service listens on, so nothing needs configuring.
+
+```
+  1 ● shepherd-api   http://localhost:5158/  :5158  up 3m  service
+```
+
 ## Set up each app
 
 Give each app its own Vite `base`, for example `base: '/admin/'` in `vite.config.ts`. One app can keep the default `/`.
@@ -88,6 +96,7 @@ Ignore the `Local:` URL Vite prints. It skips wormhole, so login won't work ther
 | `tab` | Logs for every app, or only the selected one |
 | `l` | Show or hide logs |
 | `R` | Restart the proxy |
+| `p` | Change the proxy port |
 | `?` | Show all keys (`esc` closes) |
 | `q` | Quit (apps keep running) |
 
@@ -96,8 +105,9 @@ Ignore the `Local:` URL Vite prints. It skips wormhole, so login won't work ther
 | Command | Action |
 | --- | --- |
 | `wormhole` | Open the control center |
-| `wormhole add [folder]` | Register an app |
+| `wormhole add [folder]` | Register an app or service |
 | `wormhole forget <app>` | Unregister an app |
+| `wormhole port [number]` | Show or change the proxy port |
 | `wormhole status` | List running apps and their URLs |
 | `wormhole stop` | Stop every app and the proxy |
 | `wormhole restart` | Restart the proxy |
@@ -121,7 +131,7 @@ Ignore the `Local:` URL Vite prints. It skips wormhole, so login won't work ther
 
 ## How it works
 
-- **Shell hook.** `install` adds a block to `~/.zshrc` (or `~/.bashrc`) that wraps `npm`, `pnpm` and `yarn`. A `dev` command in a repo whose `dev` script starts with `vite` goes through wormhole. Everything else runs untouched.
+- **Shell hook.** `install` adds a block to `~/.zshrc` (or `~/.bashrc`) that wraps `npm`, `pnpm` and `yarn`. A `dev` command in a repo with a `dev` script goes through wormhole. Everything else runs untouched.
 - **Starting an app.** wormhole starts the proxy on port 3000 if needed, runs Vite on a random free port, and asks Vite for `/` to learn its base from the redirect. No config is parsed. Output goes to `~/.wormhole/logs/<app>.log`.
 - **Routing.** Requests go to the app with the longest matching base. A base without its slash, like `/admin`, redirects to `/admin/`. An OAuth return to `/?code=...` goes to the app last opened in the browser. Anything else goes to the app with base `/`.
 - **Remembering apps.** Each registered app is a file in `~/.wormhole/apps/` holding its folder path, so the list survives reboots.
@@ -134,12 +144,12 @@ Two apps with the same base can't both be reached. The newest one wins, and a wa
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `WORMHOLE_PORT` | `3000` | Proxy port |
+| `WORMHOLE_PORT` | `3000` | Proxy port for one shell. Overrides the port saved with `wormhole port` or `p` |
 | `WORMHOLE_HOME` | `~/.wormhole` | Apps, routes, logs and state |
 
 ## Limits
 
-- Vite apps only. Other dev servers run normally, without the proxy.
+- Only Vite apps get a path on the proxy. Other dev servers run as services on their own port.
 - macOS and Linux only.
 
 ## Development

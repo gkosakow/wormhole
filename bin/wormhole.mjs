@@ -15,7 +15,9 @@ import {
   APP_LOGS_DIRECTORY,
   CODE_DIRECTORY,
   LOG_FILE,
+  PORT_FROM_ENVIRONMENT,
   PROXY_PORT,
+  SERVICE_BASE,
   STATE_DIRECTORY,
   appLogFile,
   appNameFor,
@@ -23,10 +25,13 @@ import {
   buildAppList,
   codeVersion,
   isAlive,
+  isService,
+  isValidPort,
   readApps,
   readRoutes,
   removeApp,
   removeRoute,
+  saveProxyPort,
   writeApp,
   writeRoute,
 } from '../lib/state.mjs';
@@ -66,6 +71,7 @@ const color = {
 
 const BANNER_GAP = 4;
 const TAGLINE = 'all your apps, one port';
+const CONTROL_CENTER_HINT = 'run `wormhole` for the control center';
 const LIVE_FPS = 60;
 const LIVE_TURNS_PER_SECOND = 0.25;
 const LIVE_DIRECTION = -1;
@@ -91,6 +97,10 @@ const HELP_KEYS = ['?'];
 const ESCAPE_KEYS = ['\x1b'];
 const MAX_NUMBERED_APPS = 9;
 const FORGET_KEYS = ['x'];
+const PORT_KEYS = ['p'];
+const BACKSPACE_KEYS = ['\x7f', '\b'];
+const MAX_PORT_DIGITS = 5;
+const SERVICE_PORT_POLL_MS = 1000;
 const FORGET_CONFIRM_MS = 3000;
 const MESSAGE_MS = 4000;
 const STOP_WAIT_ATTEMPTS = 50;
@@ -109,13 +119,22 @@ const useColorOutput = () => {
 };
 
 const bannerLines = (params) => {
-  const { rotation, caption, useColor } = params;
+  const {
+    rotation,
+    caption,
+    useColor,
+    hint,
+  } = params;
 
   const captions = {
     [SPIRAL_CENTER_ROW - 1]: useColor ? color.bold('w o r m h o l e') : 'w o r m h o l e',
     [SPIRAL_CENTER_ROW]: caption,
     [SPIRAL_CENTER_ROW + 1]: useColor ? color.dim(proxyUrl()) : proxyUrl(),
   };
+
+  if (hint) {
+    captions[SPIRAL_CENTER_ROW + 3] = useColor ? color.dim(hint) : hint;
+  }
 
   return renderSpiral({
     rotation,
@@ -127,6 +146,7 @@ const bannerLines = (params) => {
 
 const printBanner = (caption) => {
   const lines = bannerLines({
+    hint: CONTROL_CENTER_HINT,
     rotation: 0,
     caption,
     useColor: useColorOutput(),
@@ -184,8 +204,8 @@ const runQuietly = (command, args) => {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
-  } catch {
-    return '';
+  } catch (error) {
+    return error.stdout?.trim() ?? '';
   }
 };
 
@@ -238,6 +258,20 @@ const stopProxy = async () => {
   await waitForProxyState('free');
 
   return true;
+};
+
+const moveProxy = async (port) => {
+  const wasRunning = await stopProxy();
+
+  saveProxyPort(port);
+
+  if (wasRunning) {
+    await launchProxy();
+  }
+};
+
+const portLockedMessage = () => {
+  return `WORMHOLE_PORT is set to ${PROXY_PORT} in this shell, and it overrides the saved port`;
 };
 
 const launchProxy = async () => {
@@ -419,7 +453,8 @@ const announceWhenReady = async (params) => {
       directory: process.cwd(),
     });
 
-    console.log(`\n  ${color.badge('wormhole ready')}  ${color.bold(color.green(proxyUrl(appPath(base))))}  ${color.dim('(use this, not the Local URL above)')}\n`);
+    console.log(`\n  ${color.badge('wormhole ready')}  ${color.bold(color.green(proxyUrl(appPath(base))))}`);
+    console.log(color.dim(`  use this URL, not Vite's Local one. ${CONTROL_CENTER_HINT}\n`));
 
     if (sharedWith) {
       console.log(color.yellow(`  ${sharedWith.name} also uses ${base}. This app takes it over until it stops.\n`));
@@ -433,37 +468,61 @@ const announceWhenReady = async (params) => {
   }
 };
 
-const runApp = async (fallback) => {
-  const devScript = readDevScript();
+const descendantPids = () => {
+  const children = new Map();
 
-  warnIfHookOutdated();
+  for (const line of runQuietly('ps', ['-A', '-o', 'pid=,ppid=']).split('\n')) {
+    const [pid, parent] = line.trim().split(/\s+/).map(Number);
 
-  if (!devScript.startsWith('vite')) {
-    if (fallback.length > 0) {
-      runPassthrough(fallback);
+    children.set(parent, [...(children.get(parent) ?? []), pid]);
+  }
+
+  const descendants = [];
+  const queue = [process.pid];
+
+  while (queue.length > 0) {
+    const pid = queue.shift();
+
+    descendants.push(pid);
+    queue.push(...(children.get(pid) ?? []));
+  }
+
+  return descendants.slice(1);
+};
+
+const listeningPorts = () => {
+  const output = runQuietly('lsof', ['-nP', '-a', '-iTCP', '-sTCP:LISTEN', '-p', [process.pid, ...descendantPids()].join(','), '-Fn']);
+  const ports = [...output.matchAll(/^n.*:(\d+)$/gm)].map((match) => {
+    return Number(match[1]);
+  });
+
+  return [...new Set(ports)].sort((first, second) => {
+    return first - second;
+  });
+};
+
+const announceServiceWhenListening = async (name) => {
+  for (;;) {
+    const [port] = listeningPorts();
+
+    if (port) {
+      writeRoute({
+        name,
+        port,
+        base: SERVICE_BASE,
+        directory: process.cwd(),
+      });
+
+      console.log(`\n  ${color.badge('wormhole')}  ${color.bold(name)} ${color.dim(`is listening on :${port}. ${CONTROL_CENTER_HINT}`)}\n`);
       return;
     }
 
-    fail('no Vite dev script in ./package.json');
+    await sleep(SERVICE_PORT_POLL_MS);
   }
+};
 
-  await ensureProxy();
-
-  const name = appNameFor(process.cwd());
-  const alreadyRunning = readRoutes().find((route) => {
-    return route.name === name;
-  });
-
-  if (alreadyRunning) {
-    fail(`${name} is already running at ${proxyUrl(appPath(alreadyRunning.base))} (pid ${alreadyRunning.pid}). Stop that one first.`);
-  }
-
-  writeApp({
-    name,
-    directory: process.cwd(),
-  });
-  const port = await findFreePort();
-  const command = `${devScript.replace(/--port[= ]\d+/g, '').replace(/--strictPort\b/g, '')} --port ${port} --strictPort`;
+const runWithLog = (params) => {
+  const { name, command } = params;
 
   fs.mkdirSync(APP_LOGS_DIRECTORY, { recursive: true, mode: 0o700 });
   fs.chmodSync(APP_LOGS_DIRECTORY, 0o700);
@@ -514,7 +573,13 @@ const runApp = async (fallback) => {
   }
 
   const forwardSignal = (signal) => {
-    child.kill(signal);
+    for (const pid of descendantPids()) {
+      try {
+        process.kill(pid, signal);
+      } catch {
+        continue;
+      }
+    }
   };
 
   process.on('SIGINT', () => {});
@@ -527,6 +592,54 @@ const runApp = async (fallback) => {
     log.end(() => {
       process.exit(code ?? 0);
     });
+  });
+};
+
+const runApp = async (fallback) => {
+  const devScript = readDevScript();
+
+  warnIfHookOutdated();
+
+  if (!devScript) {
+    if (fallback.length > 0) {
+      runPassthrough(fallback);
+      return;
+    }
+
+    fail('no dev script in ./package.json');
+  }
+
+  const name = appNameFor(process.cwd());
+  const isVite = devScript.startsWith('vite');
+  const alreadyRunning = readRoutes().find((route) => {
+    return route.name === name;
+  });
+
+  if (alreadyRunning) {
+    fail(`${name} is already running at ${routeUrl(alreadyRunning)} (pid ${alreadyRunning.pid}). Stop that one first.`);
+  }
+
+  writeApp({
+    name,
+    directory: process.cwd(),
+  });
+
+  if (!isVite) {
+    runWithLog({
+      name,
+      command: devScript,
+    });
+    await announceServiceWhenListening(name);
+    return;
+  }
+
+  await ensureProxy();
+
+  const port = await findFreePort();
+
+  runWithLog({
+    name,
+    command: `${devScript.replace(/--port[= ]\d+/g, '').replace(/--strictPort\b/g, '')} --port ${port} --strictPort`,
   });
 
   await announceWhenReady({
@@ -566,8 +679,8 @@ const addCommand = () => {
   const directory = path.resolve(process.argv[3] ?? '.');
   const devScript = readDevScript(directory);
 
-  if (!devScript.startsWith('vite')) {
-    fail(`${directory} has no Vite dev script in package.json`);
+  if (!devScript) {
+    fail(`${directory} has no dev script in package.json`);
   }
 
   const name = appNameFor(directory);
@@ -590,15 +703,23 @@ const formatUptime = (startedAt) => {
   return `${Math.floor(minutes / 60)}h${minutes % 60}m`;
 };
 
+const routeUrl = (route) => {
+  if (isService(route)) {
+    return `http://localhost:${route.port}/`;
+  }
+
+  return proxyUrl(appPath(route.base));
+};
+
 const routeLines = (routes) => {
   const width = Math.max(...routes.map((route) => {
-    return proxyUrl(appPath(route.base)).length;
+    return routeUrl(route).length;
   }));
 
   return routes.map((route) => {
-    const details = color.dim(`:${route.port}  up ${formatUptime(route.startedAt)}`);
+    const details = color.dim(`:${route.port}  up ${formatUptime(route.startedAt)}${isService(route) ? '  service' : ''}`);
 
-    return `  ${color.green(proxyUrl(appPath(route.base)).padEnd(width))}  ${route.name.padEnd(ROUTE_NAME_WIDTH)} ${details}`;
+    return `  ${color.green(routeUrl(route).padEnd(width))}  ${route.name.padEnd(ROUTE_NAME_WIDTH)} ${details}`;
   });
 };
 
@@ -662,6 +783,7 @@ const HELP_LINES = [
   ['tab', 'logs for every app, or only the selected one'],
   ['l', 'show or hide logs'],
   ['R', 'restart the proxy'],
+  ['p', 'change the proxy port'],
   ['?  or  esc', 'show or hide this help'],
   ['q', 'quit (apps keep running, `wormhole stop` stops them)'],
 ];
@@ -682,6 +804,7 @@ const liveCommand = async () => {
   let logMode = 'all';
   let message = null;
   let pendingForget = null;
+  let portInput = null;
   const starting = new Map();
   const logBuffer = [];
 
@@ -791,8 +914,8 @@ const liveCommand = async () => {
       return;
     }
 
-    openBrowser(proxyUrl(appPath(app.route.base)));
-    flash(`opened ${proxyUrl(appPath(app.route.base))}`);
+    openBrowser(routeUrl(app.route));
+    flash(`opened ${routeUrl(app.route)}`);
   };
 
   const forgetApp = (app) => {
@@ -826,9 +949,50 @@ const liveCommand = async () => {
     flash('proxy restarted');
   };
 
+  const confirmPort = async () => {
+    const port = Number(portInput);
+
+    portInput = null;
+
+    if (!isValidPort(port)) {
+      flash('that is not a port number, pick one from 1 to 65535');
+      return;
+    }
+
+    if (port === PROXY_PORT) {
+      return;
+    }
+
+    flash(`moving the proxy to ${port}...`);
+    await moveProxy(port);
+    await refresh();
+    flash(`proxy moved to ${proxyUrl()}. Update any OAuth allowed URLs to match`);
+  };
+
+  const handlePortKey = async (key) => {
+    if (ESCAPE_KEYS.includes(key)) {
+      portInput = null;
+      return;
+    }
+
+    if (ENTER_KEYS.includes(key)) {
+      await confirmPort();
+      return;
+    }
+
+    if (BACKSPACE_KEYS.includes(key)) {
+      portInput = portInput.slice(0, -1);
+      return;
+    }
+
+    if (/^[0-9]$/.test(key) && portInput.length < MAX_PORT_DIGITS) {
+      portInput += key;
+    }
+  };
+
   const appRows = (list) => {
     if (list.length === 0) {
-      return [color.dim('  no apps yet. Run pnpm dev in a Vite app, or wormhole add in its folder')];
+      return [color.dim('  no apps yet. Run pnpm dev in an app or API, or wormhole add in its folder')];
     }
 
     const nameWidth = Math.max(...list.map((app) => {
@@ -842,11 +1006,23 @@ const liveCommand = async () => {
       const painted = paintApp(app.name.padEnd(nameWidth), index);
       const name = isSelected ? color.bold(painted) : painted;
       const details = app.route
-        ? `${proxyUrl(appPath(app.route.base))}  ${color.dim(`:${app.route.port}  up ${formatUptime(app.route.startedAt)}`)}`
+        ? `${routeUrl(app.route)}  ${color.dim(`:${app.route.port}  up ${formatUptime(app.route.startedAt)}${isService(app.route) ? '  service' : ''}`)}`
         : color.dim(app.status);
 
       return `  ${pointer} ${color.dim(number)} ${STATUS_MARKS[app.status]} ${name}  ${details}`;
     });
+  };
+
+  const statusLine = (hasMessage) => {
+    if (portInput !== null) {
+      return `  ${color.bold('new port:')} ${portInput}${color.dim('_  enter saves, esc cancels')}`;
+    }
+
+    if (hasMessage) {
+      return `  ${color.yellow(message.text)}`;
+    }
+
+    return '';
   };
 
   const logTitle = (app) => {
@@ -924,13 +1100,13 @@ const liveCommand = async () => {
       '',
       ...appRows(list),
       '',
-      hasMessage ? `  ${color.yellow(message.text)}` : '',
+      statusLine(hasMessage),
       showHelp ? `  ${color.bold('keys')}` : logTitle(app),
       '',
     ];
     const fitsBanner = rows - banner.length - details.length - LIVE_FOOTER_ROWS >= LIVE_MIN_LOG_ROWS;
     const top = [...(fitsBanner ? banner : compactHeader), ...details];
-    const footer = color.dim('  ↑↓ select · enter start/stop · r restart · o open · x forget · tab logs · ? help · q quit');
+    const footer = color.dim('  ↑↓ select · enter start/stop · r restart · o open · x forget · p port · tab logs · ? help · q quit');
     const bodyRows = rows - top.length - LIVE_FOOTER_ROWS;
     const body = showHelp
       ? helpRows().slice(0, Math.max(0, bodyRows))
@@ -964,6 +1140,21 @@ const liveCommand = async () => {
 
   const handleKey = async (key) => {
     const app = selectedApp();
+
+    if (portInput !== null) {
+      await handlePortKey(key);
+      return;
+    }
+
+    if (PORT_KEYS.includes(key)) {
+      if (PORT_FROM_ENVIRONMENT) {
+        flash(portLockedMessage());
+        return;
+      }
+
+      portInput = '';
+      return;
+    }
 
     if (QUIT_KEYS.includes(key)) {
       quit();
@@ -1186,6 +1377,26 @@ const installCommand = () => {
   say(`run ${color.bold(`exec ${shellName()}`)} (or open a new terminal), then ${color.bold('pnpm dev')} in any Vite app`);
 };
 
+const portCommand = async () => {
+  const value = process.argv[3];
+
+  if (!value) {
+    console.log(PROXY_PORT);
+    return;
+  }
+
+  if (!isValidPort(value)) {
+    fail(`${value} is not a port number. Pick one from 1 to 65535.`);
+  }
+
+  if (PORT_FROM_ENVIRONMENT) {
+    fail(`${portLockedMessage()}. Unset it first.`);
+  }
+
+  await moveProxy(Number(value));
+  say(`proxy port is now ${PROXY_PORT}. Open terminals pick it up on their next pnpm dev. Update any OAuth allowed URLs to ${proxyUrl()}`);
+};
+
 const forgetCommand = () => {
   const name = process.argv[3];
 
@@ -1326,8 +1537,8 @@ const COMMANDS = [
   {
     name: 'add',
     usage: 'add [folder]',
-    summary: 'Register an app so the control center can start it',
-    details: 'The folder defaults to the current one. It needs a package.json whose dev script starts with vite. Running pnpm dev in the folder registers it too.',
+    summary: 'Register an app or service so the control center can start it',
+    details: 'The folder defaults to the current one. It needs a dev script in package.json. Vite apps get a path on the proxy, anything else runs as a service on its own port. Running pnpm dev in the folder registers it too.',
     run: addCommand,
   },
   {
@@ -1336,6 +1547,13 @@ const COMMANDS = [
     summary: 'Unregister an app',
     details: 'Removes the app from the control center list. Its folder is left alone.',
     run: forgetCommand,
+  },
+  {
+    name: 'port',
+    usage: 'port [number]',
+    summary: 'Show or change the proxy port',
+    details: 'Saves the port in ~/.wormhole/config.json and moves a running proxy to it. Running apps keep their routes. WORMHOLE_PORT overrides the saved port.',
+    run: portCommand,
   },
   {
     name: 'status',
@@ -1448,7 +1666,7 @@ const generalHelp = () => {
     helpRow('WORMHOLE=0 pnpm dev', 'Start it without wormhole'),
     '',
     color.bold('Environment'),
-    helpRow('WORMHOLE_PORT', `Proxy port (default 3000, now ${PROXY_PORT})`),
+    helpRow('WORMHOLE_PORT', `Proxy port for this shell, over the saved one (now ${PROXY_PORT})`),
     helpRow('WORMHOLE_HOME', `Apps, routes and logs (default ~/.wormhole)`),
     '',
   ].join('\n');
