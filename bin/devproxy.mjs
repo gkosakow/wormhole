@@ -9,10 +9,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { STATUS_PATH, VERSION_HEADER, startProxy } from '../lib/proxy.mjs';
+import { followAppLogs } from '../lib/watch.mjs';
 import {
+  APP_LOGS_DIRECTORY,
   LOG_FILE,
   PROXY_PORT,
   STATE_DIRECTORY,
+  appLogFile,
   codeVersion,
   readRoutes,
   removeRoute,
@@ -24,6 +27,7 @@ const POLL_MS = 200;
 const PROXY_WAIT_ATTEMPTS = 30;
 const APP_WAIT_ATTEMPTS = 300;
 const LOG_TAIL_LINES = 50;
+const WATCH_BACKLOG_LINES = 10;
 const HOOK_START = '# >>> devproxy >>>';
 const HOOK_END = '# <<< devproxy <<<';
 const HOOKED_TOOLS = ['npm', 'pnpm', 'yarn'];
@@ -329,14 +333,33 @@ const runApp = async (fallback) => {
   const port = await findFreePort();
   const command = `${devScript.replace(/--port[= ]\d+/g, '').replace(/--strictPort\b/g, '')} --port ${port} --strictPort`;
 
+  fs.mkdirSync(APP_LOGS_DIRECTORY, { recursive: true, mode: 0o700 });
+  fs.chmodSync(APP_LOGS_DIRECTORY, 0o700);
+
+  const log = fs.createWriteStream(appLogFile(name), { mode: 0o600 });
+
+  log.on('open', () => {
+    fs.chmodSync(appLogFile(name), 0o600);
+  });
+
+  const forcedColor = process.stdout.isTTY && !process.env.NO_COLOR ? { FORCE_COLOR: '1' } : {};
+
   const child = spawn(command, {
     shell: true,
-    stdio: 'inherit',
+    stdio: ['inherit', 'pipe', 'pipe'],
     env: {
       ...process.env,
+      ...forcedColor,
       PATH: `${path.resolve('node_modules/.bin')}${path.delimiter}${process.env.PATH}`,
     },
   });
+
+  for (const [source, target] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
+    source.on('data', (chunk) => {
+      target.write(chunk);
+      log.write(chunk);
+    });
+  }
 
   const forwardSignal = (signal) => {
     child.kill(signal);
@@ -422,6 +445,14 @@ const logsCommand = () => {
   fs.appendFileSync(LOG_FILE, '');
 
   spawn('tail', ['-n', String(LOG_TAIL_LINES), '-f', LOG_FILE], { stdio: 'inherit' });
+};
+
+const watchCommand = () => {
+  followAppLogs({
+    names: process.argv.slice(3),
+    backlogLines: WATCH_BACKLOG_LINES,
+    pollMs: POLL_MS,
+  });
 };
 
 const hookBody = (stamp) => {
@@ -523,6 +554,7 @@ ${color.bold('devproxy')}  run every Vite app on ${proxyUrl()}, routed by base p
   ${color.bold('devproxy status')}     show the proxy and every running app
   ${color.bold('devproxy restart')}    restart the proxy (running apps keep their routes)
   ${color.bold('devproxy stop')}       stop the proxy and free port ${PROXY_PORT}
+  ${color.bold('devproxy watch')}      follow every app's output in one place (or name apps: devproxy watch web admin)
   ${color.bold('devproxy logs')}       follow the proxy log
   ${color.bold('devproxy install')}    add the shell hook to your shell rc file
   ${color.bold('devproxy uninstall')}  remove the shell hook and stop the proxy
@@ -539,6 +571,7 @@ const commands = {
   stop: stopCommand,
   restart: restartCommand,
   logs: logsCommand,
+  watch: watchCommand,
   install: installCommand,
   uninstall: uninstallCommand,
   __proxy: () => {
