@@ -108,7 +108,9 @@ const START_TIMEOUT_MS = 60 * 1000;
 const LIVE_LOG_BACKLOG_LINES = 50;
 const LIVE_LOG_BUFFER_LINES = 1000;
 const LIVE_LOG_PREFIX_EXTRA = 6;
-const LIVE_FOOTER_ROWS = 1;
+const FOOTER_KEYS = ['↑↓ select', 'enter start/stop', 'r restart', 'o open', 'x forget', 'p port', 'tab logs', '? help', 'q quit'];
+const FOOTER_INDENT = '  ';
+const FOOTER_SEPARATOR = ' · ';
 const LIVE_TOP_PADDING_ROWS = 2;
 const LIVE_MIN_LOG_ROWS = 4;
 const LIVE_FALLBACK_ROWS = 40;
@@ -790,6 +792,25 @@ const HELP_LINES = [
   ['q', 'quit (apps keep running, `wormhole stop` stops them)'],
 ];
 
+const footerLines = (width) => {
+  const lines = [];
+  let current = '';
+
+  for (const key of FOOTER_KEYS) {
+    const candidate = current ? `${current}${FOOTER_SEPARATOR}${key}` : `${FOOTER_INDENT}${key}`;
+
+    if (current && candidate.length > width) {
+      lines.push(current);
+      current = `${FOOTER_INDENT}${key}`;
+      continue;
+    }
+
+    current = candidate;
+  }
+
+  return [...lines, current];
+};
+
 const liveCommand = async () => {
   if (!process.stdout.isTTY) {
     printHelp();
@@ -1106,10 +1127,12 @@ const liveCommand = async () => {
       showHelp ? `  ${color.bold('keys')}` : logTitle(app),
       '',
     ];
-    const fitsBanner = rows - banner.length - details.length - LIVE_FOOTER_ROWS >= LIVE_MIN_LOG_ROWS;
+    const footer = footerLines(columns - 1).map((line) => {
+      return color.dim(line);
+    });
+    const fitsBanner = rows - banner.length - details.length - footer.length >= LIVE_MIN_LOG_ROWS;
     const top = [...(fitsBanner ? banner : compactHeader), ...details];
-    const footer = color.dim('  ↑↓ select · enter start/stop · r restart · o open · x forget · p port · tab logs · ? help · q quit');
-    const bodyRows = rows - top.length - LIVE_FOOTER_ROWS;
+    const bodyRows = rows - top.length - footer.length;
     const body = showHelp
       ? helpRows().slice(0, Math.max(0, bodyRows))
       : logLines({
@@ -1119,7 +1142,7 @@ const liveCommand = async () => {
         list,
       });
     const padding = Array(Math.max(0, bodyRows - body.length)).fill('');
-    const lines = [...top, ...body, ...padding, footer].slice(-rows).map((line) => {
+    const lines = [...top, ...body, ...padding, ...footer].slice(-rows).map((line) => {
       return fitToWidth(line, columns - 1);
     });
 
