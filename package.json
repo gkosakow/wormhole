@@ -1,0 +1,16 @@
+{
+  "name": "devproxy",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Run every Vite app on localhost:3000 at once, routed by base path",
+  "type": "module",
+  "bin": {
+    "devproxy": "bin/devproxy.mjs"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
