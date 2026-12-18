@@ -115,6 +115,7 @@ Ignore the `Local:` URL Vite prints. It skips wormhole, so login won't work ther
 | --- | --- |
 | `port 3000 is taken by something that is not wormhole` | Another process holds the port, often an app started from an editor. The message names it. Stop it and retry. |
 | Vite says `Port 3000 is in use`, or `outdated wormhole hook` appears | The terminal predates the install or update. Run `exec zsh`. |
+| `<app> is already running` | That app is already up in another tab or the control center. Stop that copy first, or just use it. |
 | `<app> is not responding` in the browser | The app is still starting or crashed. Check its logs in the control center. |
 | Login lands in the wrong app | Two logins ran at once. Finish one before starting the next. |
 
