@@ -4,10 +4,15 @@
   "private": true,
   "description": "Run multiple local apps on one port",
   "license": "MIT",
+  "repository": "github:gkosakow/wormhole",
   "type": "module",
   "bin": {
     "wormhole": "bin/wormhole.mjs"
   },
+  "files": [
+    "bin",
+    "lib"
+  ],
   "scripts": {
     "test": "node --test"
   },

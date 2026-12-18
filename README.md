@@ -33,12 +33,21 @@ Running several frontends locally usually means one port per app. Anything tied 
 Needs Node 20 or later, on macOS or Linux.
 
 ```sh
-git clone https://github.com/gkosakow/wormhole.git ~/wormhole
-node ~/wormhole/bin/wormhole.mjs install
+npm install -g github:gkosakow/wormhole
+wormhole install
 exec zsh
 ```
 
-`exec zsh` reloads the shell (use `exec bash` for bash). To check the install, run `type wormhole`. It prints `wormhole is a shell function`.
+`wormhole install` adds a shell hook so `pnpm dev` goes through wormhole, and links `wormhole` into `~/.local/bin` so scripts and other shells can run it. `exec zsh` reloads the shell (use `exec bash` for bash). To check the install, run `wormhole --version`.
+
+To hack on wormhole itself, clone it instead:
+
+```sh
+git clone https://github.com/gkosakow/wormhole.git ~/wormhole
+node ~/wormhole/bin/wormhole.mjs install
+```
+
+`wormhole update` works either way: it reinstalls from GitHub for an npm install, or runs `git pull` for a clone.
 
 ## Set up each app
 
@@ -94,8 +103,10 @@ Ignore the `Local:` URL Vite prints. It skips wormhole, so login won't work ther
 | `wormhole restart` | Restart the proxy |
 | `wormhole watch [app...]` | Follow app output in this terminal |
 | `wormhole logs` | Follow the proxy's own log |
-| `wormhole update` | Pull the latest version |
-| `wormhole uninstall` | Remove wormhole from the shell |
+| `wormhole update` | Update to the latest version |
+| `wormhole uninstall` | Remove the shell hook and the PATH link |
+| `wormhole --help` | Show every command. `wormhole <command> --help` explains one |
+| `wormhole --version` | Show the version |
 | `WORMHOLE=0 pnpm dev` | Run one app without wormhole |
 
 ## Troubleshooting

@@ -661,7 +661,7 @@ const HELP_LINES = [
 
 const liveCommand = async () => {
   if (!process.stdout.isTTY) {
-    console.log(HELP);
+    printHelp();
     return;
   }
 
@@ -1198,7 +1198,31 @@ const forgetCommand = () => {
   say(`forgot ${color.bold(name)}`);
 };
 
-const updateCommand = () => {
+const readRepository = () => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(CODE_DIRECTORY, 'package.json'), 'utf8')).repository;
+  } catch {
+    return null;
+  }
+};
+
+const updateFromNpm = () => {
+  const repository = readRepository();
+
+  if (!repository) {
+    fail('this copy has no repository to update from. Reinstall wormhole.');
+  }
+
+  try {
+    execFileSync('npm', ['install', '--global', repository], { stdio: 'inherit' });
+  } catch {
+    fail(`npm install --global ${repository} failed. Run it yourself to see why.`);
+  }
+
+  execFileSync('wormhole', ['install'], { stdio: 'inherit' });
+};
+
+const updateFromGit = () => {
   const folder = CODE_DIRECTORY.replace(os.homedir(), '~');
   const localChanges = runQuietly('git', ['-C', CODE_DIRECTORY, 'status', '--porcelain']);
 
@@ -1215,6 +1239,17 @@ const updateCommand = () => {
   execFileSync(process.execPath, [SCRIPT_PATH, 'install'], { stdio: 'inherit' });
 };
 
+const updateCommand = () => {
+  const isGitCheckout = fs.existsSync(path.join(CODE_DIRECTORY, '.git'));
+
+  if (isGitCheckout) {
+    updateFromGit();
+    return;
+  }
+
+  updateFromNpm();
+};
+
 const uninstallCommand = async () => {
   const rcFile = shellRcFile();
 
@@ -1227,54 +1262,258 @@ const uninstallCommand = async () => {
   say(`removed from ${rcFile.replace(os.homedir(), '~')} and stopped the proxy. Open a new terminal to finish.`);
 };
 
-const HELP = `
-${color.bold('wormhole')}  run every Vite app on ${proxyUrl()}, routed by base path
+const LINK_DIRECTORY = path.join(os.homedir(), '.local', 'bin');
+const LINK_PATH = path.join(LINK_DIRECTORY, 'wormhole');
+const HELP_FLAGS = ['-h', '--help'];
+const VERSION_FLAGS = ['-v', '--version'];
+const USAGE_COLUMN = 24;
 
-  ${color.bold('wormhole')}            open the control center: start, stop, restart and open apps, read their logs (? for keys)
-  ${color.bold('pnpm dev')}            start the app in this folder through wormhole (npm run dev, yarn dev too)
-  ${color.bold('wormhole add [dir]')}  remember an app so the control center can start it
-  ${color.bold('wormhole forget <app>')} remove an app from the control center list
-  ${color.bold('wormhole status')}     show the proxy and every running app
-  ${color.bold('wormhole stop')}       stop every running app and the proxy
-  ${color.bold('wormhole restart')}    restart the proxy (running apps keep their routes)
-  ${color.bold('wormhole watch')}      follow every app's output in one place (or name apps: wormhole watch web admin)
-  ${color.bold('wormhole logs')}       follow the proxy log
-  ${color.bold('wormhole update')}     pull the latest wormhole and refresh the shell hook
-  ${color.bold('wormhole install')}    add the shell hook to your shell rc file
-  ${color.bold('wormhole uninstall')}  remove the shell hook and stop the proxy
+const readVersion = () => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(CODE_DIRECTORY, 'package.json'), 'utf8')).version;
+  } catch {
+    return 'unknown';
+  }
+};
 
-  Skip wormhole for one run:  WORMHOLE=0 pnpm dev
-  Status page:                ${proxyUrl(STATUS_PATH)}
-`;
+const isOurLink = () => {
+  try {
+    return fs.lstatSync(LINK_PATH).isSymbolicLink() && fs.realpathSync(LINK_PATH) === SCRIPT_PATH;
+  } catch {
+    return false;
+  }
+};
 
-const commands = {
+const linkIntoPath = () => {
+  fs.mkdirSync(LINK_DIRECTORY, { recursive: true });
+
+  if (fs.existsSync(LINK_PATH) && !isOurLink()) {
+    say(color.yellow(`${LINK_PATH.replace(os.homedir(), '~')} already exists and isn't wormhole, so it was left alone`));
+    return;
+  }
+
+  fs.rmSync(LINK_PATH, { force: true });
+  fs.symlinkSync(SCRIPT_PATH, LINK_PATH);
+
+  const isOnPath = (process.env.PATH ?? '').split(path.delimiter).includes(LINK_DIRECTORY);
+
+  if (!isOnPath) {
+    say(color.yellow(`add ${LINK_DIRECTORY.replace(os.homedir(), '~')} to PATH so scripts and other shells can run wormhole`));
+  }
+};
+
+const unlinkFromPath = () => {
+  if (isOurLink()) {
+    fs.rmSync(LINK_PATH, { force: true });
+  }
+};
+
+const COMMANDS = [
+  {
+    name: '',
+    usage: '',
+    summary: 'Open the control center: start, stop and open apps, read their logs',
+    details: 'Press ? inside for every key. Needs an interactive terminal.',
+    run: liveCommand,
+  },
+  {
+    name: 'add',
+    usage: 'add [folder]',
+    summary: 'Register an app so the control center can start it',
+    details: 'The folder defaults to the current one. It needs a package.json whose dev script starts with vite. Running pnpm dev in the folder registers it too.',
+    run: addCommand,
+  },
+  {
+    name: 'forget',
+    usage: 'forget <app>',
+    summary: 'Unregister an app',
+    details: 'Removes the app from the control center list. Its folder is left alone.',
+    run: forgetCommand,
+  },
+  {
+    name: 'status',
+    usage: 'status',
+    summary: 'List running apps and their URLs',
+    details: 'Also shows whether the proxy is running and up to date.',
+    run: showStatus,
+  },
+  {
+    name: 'stop',
+    usage: 'stop',
+    summary: 'Stop every app and the proxy',
+    details: 'Apps started in terminal tabs stop too.',
+    run: stopCommand,
+  },
+  {
+    name: 'restart',
+    usage: 'restart',
+    summary: 'Restart the proxy',
+    details: 'Running apps keep their routes.',
+    run: restartCommand,
+  },
+  {
+    name: 'watch',
+    usage: 'watch [app...]',
+    summary: 'Follow app output in this terminal',
+    details: 'Shows every app by default, or only the apps named. Each line is labeled with its app.',
+    run: watchCommand,
+  },
+  {
+    name: 'logs',
+    usage: 'logs',
+    summary: "Follow the proxy's own log",
+    details: `The log lives at ${LOG_FILE.replace(os.homedir(), '~')}.`,
+    run: logsCommand,
+  },
+  {
+    name: 'update',
+    usage: 'update',
+    summary: 'Pull the latest version and refresh the shell hook',
+    details: 'Runs git pull for a cloned copy, or reinstalls from GitHub for an npm-installed one. Run exec zsh afterwards in open terminals.',
+    run: updateCommand,
+  },
+  {
+    name: 'install',
+    usage: 'install',
+    summary: 'Add the shell hook and put wormhole on PATH',
+    details: `Writes a marked block into your shell rc file and links ${LINK_PATH.replace(os.homedir(), '~')}. Safe to run again.`,
+    run: () => {
+      installCommand();
+      linkIntoPath();
+    },
+  },
+  {
+    name: 'uninstall',
+    usage: 'uninstall',
+    summary: 'Remove the shell hook and stop the proxy',
+    details: 'Also removes the PATH link. Registered apps and logs stay in ~/.wormhole.',
+    run: async () => {
+      unlinkFromPath();
+      await uninstallCommand();
+    },
+  },
+  {
+    name: 'help',
+    usage: 'help [command]',
+    summary: 'Show help for wormhole or one command',
+    details: 'Same as wormhole --help or wormhole <command> --help.',
+    run: () => {
+      printHelp(process.argv[3]);
+    },
+  },
+];
+
+const HIDDEN_COMMANDS = {
   run: () => {
     return runApp(process.argv.slice(3));
   },
-  live: liveCommand,
-  add: addCommand,
-  forget: forgetCommand,
-  update: updateCommand,
-  help: () => {
-    console.log(HELP);
-  },
-  status: showStatus,
-  stop: stopCommand,
-  restart: restartCommand,
-  logs: logsCommand,
-  watch: watchCommand,
-  install: installCommand,
-  uninstall: uninstallCommand,
   __proxy: () => {
     startProxy(codeVersion());
   },
 };
 
-const command = commands[process.argv[2] ?? 'live'];
+const helpRow = (left, right) => {
+  return `  ${color.bold(left.padEnd(USAGE_COLUMN))}${right}`;
+};
 
-if (!command) {
-  console.log(HELP);
+const generalHelp = () => {
+  const commandRows = COMMANDS.map((entry) => {
+    return helpRow(entry.usage || '(no command)', entry.summary);
+  });
+
+  return [
+    '',
+    `${color.bold('wormhole')} ${color.dim(readVersion())}`,
+    'Run every Vite app on one port, each at its own path.',
+    '',
+    color.bold('Usage'),
+    '  wormhole [command] [options]',
+    '',
+    color.bold('Commands'),
+    ...commandRows,
+    '',
+    color.bold('Options'),
+    helpRow('-h, --help', 'Show help. Works after a command too: wormhole add --help'),
+    helpRow('-v, --version', 'Show the version'),
+    '',
+    color.bold('In an app folder'),
+    helpRow('pnpm dev', 'Start the app through wormhole (npm run dev and yarn dev too)'),
+    helpRow('WORMHOLE=0 pnpm dev', 'Start it without wormhole'),
+    '',
+    color.bold('Environment'),
+    helpRow('WORMHOLE_PORT', `Proxy port (default 3000, now ${PROXY_PORT})`),
+    helpRow('WORMHOLE_HOME', `Apps, routes and logs (default ~/.wormhole)`),
+    '',
+  ].join('\n');
+};
+
+const commandHelp = (entry) => {
+  return [
+    '',
+    color.bold('Usage'),
+    `  wormhole ${entry.usage}`.trimEnd(),
+    '',
+    entry.summary,
+    color.dim(entry.details),
+    '',
+  ].join('\n');
+};
+
+const findCommand = (name) => {
+  return COMMANDS.find((entry) => {
+    return entry.name === name;
+  });
+};
+
+const failUnknown = (name) => {
+  console.error(`${color.red('wormhole')} unknown command '${name}'. Run ${color.bold('wormhole --help')} to see every command.`);
   process.exit(1);
+};
+
+const printHelp = (name) => {
+  if (!name) {
+    console.log(generalHelp());
+    return;
+  }
+
+  const entry = findCommand(name);
+
+  if (!entry) {
+    failUnknown(name);
+  }
+
+  console.log(commandHelp(entry));
+};
+
+const [commandName = '', ...commandArgs] = process.argv.slice(2);
+
+if (HELP_FLAGS.includes(commandName)) {
+  printHelp();
+  process.exit(0);
 }
 
-command();
+if (VERSION_FLAGS.includes(commandName)) {
+  console.log(readVersion());
+  process.exit(0);
+}
+
+if (HIDDEN_COMMANDS[commandName]) {
+  HIDDEN_COMMANDS[commandName]();
+} else {
+  const entry = findCommand(commandName);
+
+  if (!entry) {
+    failUnknown(commandName);
+  }
+
+  const wantsHelp = commandArgs.some((argument) => {
+    return HELP_FLAGS.includes(argument);
+  });
+
+  if (wantsHelp) {
+    console.log(commandHelp(entry));
+    process.exit(0);
+  }
+
+  entry.run();
+}
