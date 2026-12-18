@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { SPIRAL_CENTER_ROW, SPIRAL_HEIGHT, SPIRAL_WIDTH, renderSpiral } from '../lib/spiral.mjs';
+import { ART_CENTER_COLUMN, ART_WIDTH, SPIRAL_CENTER_ROW, SPIRAL_HEIGHT, renderBanner, renderSpiral } from '../lib/spiral.mjs';
 
 test('renders a fixed-size frame so captions never shift', () => {
-  for (const rotation of [0, 0.7, 2.1, 4.4]) {
+  for (let rotation = 0; rotation < 20; rotation += 0.3) {
     const lines = renderSpiral({
       rotation,
       useColor: false,
@@ -13,7 +13,7 @@ test('renders a fixed-size frame so captions never shift', () => {
     assert.equal(lines.length, SPIRAL_HEIGHT);
 
     for (const line of lines) {
-      assert.equal([...line].length, SPIRAL_WIDTH);
+      assert.equal([...line].length, ART_WIDTH);
     }
   }
 });
@@ -24,5 +24,25 @@ test('keeps the center marker in the middle at any rotation', () => {
     useColor: false,
   });
 
-  assert.equal([...lines[SPIRAL_CENTER_ROW]][Math.round((SPIRAL_WIDTH - 1) / 2)], '@');
+  assert.equal([...lines[SPIRAL_CENTER_ROW]][ART_CENTER_COLUMN], '@');
+});
+
+test('keeps every banner line the same width with captions in the starfield', () => {
+  const captions = {
+    [SPIRAL_CENTER_ROW - 1]: '\x1b[1mw o r m h o l e\x1b[22m',
+    [SPIRAL_CENTER_ROW]: 'all your apps, one place',
+  };
+
+  for (let rotation = 0; rotation < 20; rotation += 0.3) {
+    const widths = renderBanner({
+      rotation,
+      useColor: false,
+      captions,
+      gap: 4,
+    }).map((line) => {
+      return [...line.replace(/\x1b\[[0-9;]*m/g, '')].length;
+    });
+
+    assert.equal(new Set(widths).size, 1);
+  }
 });

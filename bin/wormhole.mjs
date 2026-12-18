@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { STATUS_PATH, VERSION_HEADER, startProxy } from '../lib/proxy.mjs';
-import { SPIRAL_CENTER_ROW, renderSpiral } from '../lib/spiral.mjs';
+import { SPIRAL_CENTER_ROW, renderBanner } from '../lib/spiral.mjs';
 import { createLogReader, fitToWidth, followAppLogs, paintApp, prefixFor } from '../lib/watch.mjs';
 import {
   APP_LOGS_DIRECTORY,
@@ -70,10 +70,10 @@ const color = {
 };
 
 const BANNER_GAP = 4;
-const TAGLINE = 'all your apps, one port';
+const TAGLINE = 'all your apps, one place';
 const CONTROL_CENTER_HINT = 'run `wormhole` for the control center';
 const LIVE_FPS = 60;
-const LIVE_TURNS_PER_SECOND = 0.25;
+const LIVE_TURNS_PER_SECOND = 0.2;
 const LIVE_DIRECTION = -1;
 const LIVE_REFRESH_MS = 1000;
 const ROUTE_NAME_WIDTH = 20;
@@ -136,11 +136,13 @@ const bannerLines = (params) => {
     captions[SPIRAL_CENTER_ROW + 3] = useColor ? color.dim(hint) : hint;
   }
 
-  return renderSpiral({
+  return renderBanner({
     rotation,
     useColor,
-  }).map((line, row) => {
-    return `  ${line}${' '.repeat(BANNER_GAP)}${captions[row] ?? ''}`;
+    captions,
+    gap: BANNER_GAP,
+  }).map((line) => {
+    return `  ${line}`;
   });
 };
 
