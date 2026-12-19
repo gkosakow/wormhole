@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { STATUS_PATH, VERSION_HEADER, startProxy } from '../lib/proxy.mjs';
 import { clashFor, describeFolder, isViteScript, readDevScript, scanFolders } from '../lib/scan.mjs';
 import { SPIRAL_CENTER_ROW, createBanner } from '../lib/spiral.mjs';
-import { createLogReader, fitToWidth, followAppLogs, paintApp, prefixFor } from '../lib/watch.mjs';
+import { appRgb, createLogReader, fitToWidth, followAppLogs, paintApp, prefixFor } from '../lib/watch.mjs';
 import {
   APP_LOGS_DIRECTORY,
   CODE_DIRECTORY,
@@ -80,10 +80,10 @@ const color = {
     return `\x1b[48;5;236m\x1b[38;5;219m${text}\x1b[0m`;
   },
   appPill: (text) => {
-    return `\x1b[48;5;53m\x1b[38;5;219m ${text} \x1b[0m`;
+    return `\x1b[48;5;23m\x1b[38;5;152m ${text} \x1b[0m`;
   },
   servicePill: (text) => {
-    return `\x1b[48;5;17m\x1b[38;5;111m ${text} \x1b[0m`;
+    return `\x1b[48;5;237m\x1b[38;5;250m ${text} \x1b[0m`;
   },
   badge: (text) => {
     return `\x1b[48;5;219m\x1b[30m ${text} \x1b[0m`;
@@ -95,12 +95,23 @@ const TAGLINE = 'your whole stack, folded into one';
 const CONTROL_CENTER_HINT = 'run `wormhole` for the control center';
 const LIVE_FPS = 30;
 const MAX_BANNER_STEP_SECONDS = 0.25;
+const TYPEWRITER_SECONDS = 1.6;
+const DORMANT_LIGHT = 0.35;
+const DORMANT_SPEED = 0.5;
+const IGNITE_SECONDS = 1.5;
+const RED_GLOW_STRENGTH = 0.5;
+const RED_GLOW_SECONDS = 3.5;
+const TYPEWRITER_CURSOR = '▍';
 const IDLE_AFTER_MS = 60 * 1000;
 const IDLE_FPS = 8;
 const BANNER_WARMUP_FRAMES = 40;
 const BANNER_INDENT = '  ';
 const TRUECOLOR_TERMS = ['truecolor', '24bit'];
 const LIVE_REFRESH_MS = 1000;
+const LIVE_LOG_POLL_MS = 500;
+const MINUTE_MS = 60 * 1000;
+const PROBE_EVERY_REFRESHES = 3;
+const MAX_PATCH_BRIDGE = 3;
 const ALT_SCREEN_ON = '\x1b[?1049h';
 const ALT_SCREEN_OFF = '\x1b[?1049l';
 const CURSOR_HIDE = '\x1b[?25l';
@@ -151,7 +162,7 @@ const FOOTER_SEPARATOR = '   ';
 const LIVE_TOP_PADDING_ROWS = 2;
 const LIVE_MIN_LOG_ROWS = 4;
 const LIVE_FALLBACK_ROWS = 40;
-const SCAN_HEADER_ROWS = 2;
+const SCAN_HEADER_ROWS = 3;
 const COMMON_CODE_FOLDERS = ['Documents/Code', 'Code', 'code', 'dev', 'projects', 'src', 'repos'];
 const TAB_KEYS = ['\t'];
 const LIVE_FALLBACK_COLUMNS = 120;
@@ -850,7 +861,7 @@ const stackRows = (params) => {
   const { list, selectedIndex } = params;
 
   if (list.length === 0) {
-    return [`  ${color.dim('nothing in the stack yet. Press')} ${color.chip(' a ')} ${color.dim('to add apps and services, or run pnpm dev in one')}`];
+    return [`  ${color.dim('empty  ·  press')} ${color.chip(' a ')} ${color.dim('to add apps and services')}`];
   }
 
   const nameWidth = Math.max(...list.map((app) => {
@@ -864,8 +875,10 @@ const stackRows = (params) => {
     const isSelected = index === selectedIndex;
     const pointer = isSelected ? color.pink('▸') : ' ';
     const number = index < MAX_NUMBERED_APPS ? String(index + 1) : ' ';
-    const painted = paintApp(app.name.padEnd(nameWidth), index);
-    const name = isSelected ? color.bold(painted) : painted;
+    const paddedName = app.name.padEnd(nameWidth);
+    const isStopped = app.status === 'stopped';
+    const name = isSelected ? color.bold(paddedName) : paddedName;
+    const mark = isStopped ? color.faint(STATUS_MARKS.stopped) : paintApp(STATUS_MARKS[app.status], index);
     const where = whereFor(app).padEnd(whereWidth);
     const isLiveApp = app.status === 'running' && kindFor(app) === 'app';
     const paintedWhere = isLiveApp ? color.blue(where) : color.dim(where);
@@ -875,7 +888,7 @@ const stackRows = (params) => {
       stopped: color.dim('stopped'),
     }[app.status];
 
-    return `  ${pointer} ${color.dim(number)} ${STATUS_MARKS[app.status]} ${name}  ${kindPill(kindFor(app))}  ${paintedWhere}  ${state}`;
+    return `  ${pointer} ${color.dim(number)} ${mark} ${isStopped ? color.dim(name) : name}  ${kindPill(kindFor(app))}  ${paintedWhere}  ${state}`;
   });
 };
 
@@ -901,9 +914,9 @@ const proxyStateLine = (params) => {
 };
 
 const STATUS_MARKS = {
-  running: color.green('●'),
-  starting: color.yellow('◌'),
-  stopped: color.faint('○'),
+  running: '●',
+  starting: '◌',
+  stopped: '○',
 };
 
 const HELP_LINES = [
@@ -987,6 +1000,7 @@ const createScanPicker = (params) => {
       return root.replace(os.homedir(), '~');
     }).join(', ');
     const header = [
+      '',
       `  ${color.dim('in')} ${where}  ${color.faint('·')}  ${color.green(String(picked.size))} ${color.dim(`picked, ${added.length} already added`)}`,
       '',
     ];
@@ -1228,7 +1242,10 @@ const liveCommand = async () => {
   });
   let previousLines = [];
   let previousColumns = 0;
-  let previousCells = null;
+  let previousFrame = null;
+  let previousFitsBanner = false;
+  let patchCache = new Map();
+  const bannerColorMode = colorModeFor(true) === 'none' ? 'none' : '256';
   let bannerTopRow = -1;
   let isDirty = true;
   let wasShowingMessage = false;
@@ -1238,6 +1255,10 @@ const liveCommand = async () => {
   const cellParts = new Map();
   let lastFrameAt = performance.now();
   let bannerSeconds = 0;
+  let orbiters = [];
+  let lastSnapshot = '';
+  let galaxySeconds = 0;
+  let liveness = null;
   let routes = readRoutes();
   let apps = readApps();
   let probe = await probeProxy();
@@ -1297,10 +1318,16 @@ const liveCommand = async () => {
     };
   };
 
-  const refresh = async () => {
+  const refresh = async (params = {}) => {
+    const { shouldProbe = true } = params;
+    const routeCount = routes.length;
+
     routes = readRoutes();
     apps = readApps();
-    probe = await probeProxy();
+
+    if (shouldProbe || routes.length !== routeCount) {
+      probe = await probeProxy();
+    }
 
     for (const [name, attempt] of starting) {
       const isRunning = routes.some((route) => {
@@ -1320,7 +1347,12 @@ const liveCommand = async () => {
       }
     }
 
-    isDirty = true;
+    const snapshot = JSON.stringify([routes, apps, probe.state, probe.version, [...starting.keys()], Math.floor(Date.now() / MINUTE_MS)]);
+
+    if (snapshot !== lastSnapshot) {
+      lastSnapshot = snapshot;
+      isDirty = true;
+    }
   };
 
   const startApp = (app) => {
@@ -1452,10 +1484,6 @@ const liveCommand = async () => {
 
 
   const statusLine = (hasMessage) => {
-    if (scanFolderInput !== null) {
-      return `  ${color.bold('folder')} ${scanFolderInput}${color.pink('_')}`;
-    }
-
     if (portInput !== null) {
       return `  ${color.bold('new port')} ${portInput}${color.pink('_')}`;
     }
@@ -1529,11 +1557,11 @@ const liveCommand = async () => {
 
   const bodyTitle = (app) => {
     if (scanPicker) {
-      return `  ${color.bold('add apps and services')} ${color.dim('step 2 of 2: pick')}`;
+      return `  ${color.bold('add apps and services')}  ${color.dim('2/2')}`;
     }
 
     if (scanFolderInput !== null) {
-      return `  ${color.bold('add apps and services')} ${color.dim('step 1 of 2: which folder holds your repos?')}`;
+      return `  ${color.bold('add apps and services')}  ${color.dim('1/2')}`;
     }
 
     if (showHelp) {
@@ -1549,19 +1577,230 @@ const liveCommand = async () => {
     });
   };
 
-  const nextBannerCells = () => {
+  const typedCaptions = () => {
+    const typed = Math.floor((bannerSeconds / TYPEWRITER_SECONDS) * TAGLINE.length);
+
+    if (typed >= TAGLINE.length) {
+      return liveCaptions;
+    }
+
+    const shown = `${TAGLINE.slice(0, typed)}${color.pink(TYPEWRITER_CURSOR)}`;
+
+    return {
+      ...liveCaptions,
+      [SPIRAL_CENTER_ROW]: `${shown}${' '.repeat(TAGLINE.length - typed - 1)}`,
+    };
+  };
+
+  const nextBannerFrame = () => {
     const now = performance.now();
     const frameDelta = Math.min((now - lastFrameAt) / 1000, MAX_BANNER_STEP_SECONDS);
 
     lastFrameAt = now;
     bannerSeconds += frameDelta;
 
-    return galaxy.renderCells({
+    const isLive = probe.state === 'proxy';
+    const step = frameDelta / IGNITE_SECONDS;
+
+    liveness ??= isLive ? 1 : 0;
+    liveness = isLive ? Math.min(1, liveness + step) : Math.max(0, liveness - step);
+
+    const eased = liveness * liveness * (3 - 2 * liveness);
+    const redPulse = Math.sin((Math.PI * bannerSeconds) / RED_GLOW_SECONDS) ** 2;
+
+    galaxySeconds += frameDelta * (DORMANT_SPEED + (1 - DORMANT_SPEED) * eased);
+
+    return galaxy.renderFrame({
       time: bannerSeconds,
+      galaxyTime: galaxySeconds,
+      light: DORMANT_LIGHT + (1 - DORMANT_LIGHT) * eased,
+      glow: probe.state === 'other' ? redPulse * RED_GLOW_STRENGTH * (1 - eased) : 0,
       delta: frameDelta,
-      captions: liveCaptions,
+      captions: typedCaptions(),
+      orbiters,
       gap: BANNER_GAP,
-      colorMode: colorModeFor(true),
+      colorMode: bannerColorMode,
+    });
+  };
+
+  const partsOf = (cell) => {
+    if (!cellParts.has(cell)) {
+      const [, prefix = '', text] = cell.match(CELL_PARTS) ?? [];
+
+      cellParts.set(cell, {
+        prefix,
+        text: text ?? cell,
+        isVisible: (text ?? cell).trim() !== '',
+      });
+    }
+
+    return cellParts.get(cell);
+  };
+
+  const createPatchWriter = () => {
+    const lastColumn = (process.stdout.columns ?? LIVE_FALLBACK_COLUMNS) - 1 - BANNER_INDENT.length;
+    let text = '';
+    let currentColor = null;
+    let nextIndex = -1;
+
+    const canBridge = (params) => {
+      const { index, columns, source } = params;
+
+      const isSameRow = Math.floor(nextIndex / columns) === Math.floor(index / columns);
+      const gap = index - nextIndex;
+
+      const isRowStart = nextIndex % columns === 0;
+
+      if (!source || nextIndex < 0 || isRowStart || !isSameRow || gap <= 0 || gap > MAX_PATCH_BRIDGE) {
+        return false;
+      }
+
+      for (let between = nextIndex; between < index; between++) {
+        const parts = source[between] === '' ? null : partsOf(source[between]);
+
+        if (!parts || (parts.isVisible && parts.prefix !== currentColor)) {
+          return false;
+        }
+      }
+
+      return true;
+    };
+
+    const add = (index, cell, columns, source) => {
+      const column = index % columns;
+
+      if (column >= lastColumn || cell === '') {
+        return false;
+      }
+
+      if (canBridge({
+        index,
+        columns,
+        source,
+      })) {
+        for (let between = nextIndex; between < index; between++) {
+          text += partsOf(source[between]).text;
+        }
+
+        nextIndex = index;
+      }
+
+      if (index !== nextIndex || column === 0) {
+        text += `\x1b[${bannerTopRow + Math.floor(index / columns)};${BANNER_INDENT.length + column + 1}H`;
+      }
+
+      const parts = partsOf(cell);
+
+      if (parts.isVisible && parts.prefix !== currentColor) {
+        text += parts.prefix || COLOR_RESET;
+        currentColor = parts.prefix;
+      }
+
+      text += parts.text;
+      nextIndex = index + 1;
+
+      return true;
+    };
+
+    const finish = () => {
+      return text ? `${text}${COLOR_RESET}` : '';
+    };
+
+    return {
+      add,
+      finish,
+    };
+  };
+
+  const basePatch = (params) => {
+    const { from, to, columns } = params;
+
+    const writer = createPatchWriter();
+    const touched = new Set();
+
+    for (let index = 0; index < to.length; index++) {
+      if (to[index] !== from[index] && writer.add(index, to[index], columns, to)) {
+        touched.add(index);
+      }
+    }
+
+    return {
+      bytes: Buffer.from(writer.finish()),
+      touched,
+    };
+  };
+
+  const cachedBasePatch = (frame) => {
+    const canCache = frame.isStable && previousFrame.isStable;
+    const cached = canCache ? patchCache.get(previousFrame.base)?.get(frame.base) : null;
+
+    if (cached) {
+      return cached;
+    }
+
+    const patch = basePatch({
+      from: previousFrame.base,
+      to: frame.base,
+      columns: frame.columns,
+    });
+
+    if (canCache) {
+      if (!patchCache.has(previousFrame.base)) {
+        patchCache.set(previousFrame.base, new Map());
+      }
+
+      patchCache.get(previousFrame.base).set(frame.base, patch);
+    }
+
+    return patch;
+  };
+
+  const applyBannerFrame = (frame) => {
+    const isSameBase = frame.base === previousFrame.base;
+    const patch = isSameBase ? null : cachedBasePatch(frame);
+    const touched = patch?.touched;
+    const writer = createPatchWriter();
+
+    for (const index of previousFrame.overlay.keys()) {
+      if (!frame.overlay.has(index) && !touched?.has(index)) {
+        writer.add(index, frame.base[index], frame.columns);
+      }
+    }
+
+    for (const [index, cell] of frame.overlay) {
+      if (previousFrame.overlay.get(index) !== cell || touched?.has(index)) {
+        writer.add(index, cell, frame.columns);
+      }
+    }
+
+    const overlayText = writer.finish();
+
+    process.stdout.cork();
+
+    if (patch?.bytes.length) {
+      process.stdout.write(patch.bytes);
+    }
+
+    if (overlayText) {
+      process.stdout.write(overlayText);
+    }
+
+    process.stdout.uncork();
+
+    previousFrame = frame;
+  };
+
+  const frameRows = (frame) => {
+    return Array.from({ length: frame.base.length / frame.columns }, (unused, row) => {
+      let line = '';
+
+      for (let column = 0; column < frame.columns; column++) {
+        const index = row * frame.columns + column;
+
+        line += frame.overlay.get(index) ?? frame.base[index];
+      }
+
+      return line;
     });
   };
 
@@ -1593,6 +1832,10 @@ const liveCommand = async () => {
       return scanPicker.rows(Math.max(0, bodyRows)).slice(0, Math.max(0, bodyRows));
     }
 
+    if (scanFolderInput !== null) {
+      return ['', `    ${color.dim('repos folder')}  ${scanFolderInput}${color.pink(TYPEWRITER_CURSOR)}`];
+    }
+
     if (showHelp) {
       return helpRows().slice(0, Math.max(0, bodyRows));
     }
@@ -1611,17 +1854,23 @@ const liveCommand = async () => {
     const list = appList();
     const app = selectedApp();
     const columns = process.stdout.columns ?? LIVE_FALLBACK_COLUMNS;
+
+    orbiters = list.flatMap((listed, index) => {
+      return listed.status === 'running' ? [{
+        name: listed.name,
+        rgb: appRgb(index),
+      }] : [];
+    });
     const hasMessage = message && Date.now() < message.until;
-    const cells = nextBannerCells();
+    const frame = nextBannerFrame();
 
     wasShowingMessage = Boolean(hasMessage);
-    previousCells = cells;
 
     const rows = process.stdout.rows ?? LIVE_FALLBACK_ROWS;
     const banner = [
       ...Array(LIVE_TOP_PADDING_ROWS).fill(''),
-      ...cells.map((row) => {
-        return `${BANNER_INDENT}${row.join('')}`;
+      ...frameRows(frame).map((row) => {
+        return `${BANNER_INDENT}${row}`;
       }),
     ];
     const compactHeader = ['', `  ${color.bold('w o r m h o l e')}  ${color.dim(TAGLINE)}`];
@@ -1638,10 +1887,9 @@ const liveCommand = async () => {
       `  ${color.bold('stack')}`,
       ...appRows(list),
       '',
-      statusLine(hasMessage),
       bodyTitle(app),
     ];
-    const footer = ['', ...footerLines({
+    const footer = [statusLine(hasMessage), ...footerLines({
       keys: footerKeys(),
       width: columns - 1,
     })];
@@ -1662,69 +1910,37 @@ const liveCommand = async () => {
     });
 
     const isNewLayout = lines.length !== previousLines.length || columns !== previousColumns;
+    const canPatchBanner = !isNewLayout && fitsBanner && previousFitsBanner && previousFrame && previousFrame.columns === frame.columns;
 
     if (isNewLayout) {
+      patchCache = new Map();
       process.stdout.write(`${CURSOR_HOME}${lines.join(`${CLEAR_LINE_END}\n`)}${CLEAR_LINE_END}${CLEAR_SCREEN_END}`);
     } else {
       const changed = lines.map((line, index) => {
-        return line === previousLines[index] ? '' : `\x1b[${index + 1};1H${line}${CLEAR_LINE_END}`;
+        const isBannerLine = canPatchBanner && index >= LIVE_TOP_PADDING_ROWS && index < banner.length;
+
+        if (isBannerLine || line === previousLines[index]) {
+          return '';
+        }
+
+        return `\x1b[${index + 1};1H${line}${CLEAR_LINE_END}`;
       });
 
       process.stdout.write(changed.join(''));
     }
 
+    if (canPatchBanner) {
+      applyBannerFrame(frame);
+    }
+
+    previousFrame = frame;
+    previousFitsBanner = fitsBanner;
     previousLines = lines;
     previousColumns = columns;
   };
 
   const patchBanner = () => {
-    const cells = nextBannerCells();
-    const lastColumn = (process.stdout.columns ?? LIVE_FALLBACK_COLUMNS) - 1 - BANNER_INDENT.length;
-    let patch = '';
-    let currentColor = null;
-
-    cells.forEach((row, rowIndex) => {
-      let isInRun = false;
-
-      row.forEach((cell, column) => {
-        const isSame = cell === previousCells[rowIndex][column];
-
-        if (isSame || column >= lastColumn || cell === '') {
-          isInRun = false;
-          return;
-        }
-
-        if (!isInRun) {
-          patch += `\x1b[${bannerTopRow + rowIndex};${BANNER_INDENT.length + column + 1}H`;
-        }
-
-        if (!cellParts.has(cell)) {
-          const [, prefix = '', text] = cell.match(CELL_PARTS) ?? [];
-
-          cellParts.set(cell, {
-            prefix,
-            text: text ?? cell,
-          });
-        }
-
-        const parts = cellParts.get(cell);
-        const isVisible = parts.text.trim() !== '';
-
-        if (isVisible && parts.prefix !== currentColor) {
-          patch += parts.prefix || COLOR_RESET;
-          currentColor = parts.prefix;
-        }
-
-        patch += parts.text;
-        isInRun = true;
-      });
-    });
-
-    previousCells = cells;
-
-    if (patch) {
-      process.stdout.write(`${patch}${COLOR_RESET}`);
-    }
+    applyBannerFrame(nextBannerFrame());
   };
 
   const tick = () => {
@@ -1991,11 +2207,19 @@ const liveCommand = async () => {
 
   process.stdout.on('resize', () => {
     isDirty = true;
+    patchCache = new Map();
   });
   setInterval(tick, 1000 / LIVE_FPS);
 
-  setInterval(refresh, LIVE_REFRESH_MS);
-  setInterval(readLogs, POLL_MS);
+  let refreshCount = 0;
+
+  setInterval(() => {
+    refreshCount += 1;
+    refresh({
+      shouldProbe: refreshCount % PROBE_EVERY_REFRESHES === 0,
+    });
+  }, LIVE_REFRESH_MS);
+  setInterval(readLogs, LIVE_LOG_POLL_MS);
 };
 
 const stopCommand = async () => {
