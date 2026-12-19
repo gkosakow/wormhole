@@ -1,6 +1,6 @@
 # wormhole
 
-![wormhole: a galaxy flowing into a dark throat, with apps orbiting it](docs/wormhole.gif)
+![wormhole: a galaxy flowing into a dark throat, in a starfield](docs/banner.gif)
 
 Runs several Vite apps on one port, each at its own path, so OAuth logins, cookies and CORS keep working locally.
 
