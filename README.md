@@ -48,7 +48,7 @@ Skip the `Local:` URL Vite prints. It bypasses wormhole, so login breaks there.
 | `tab` / `l` | Logs for every app or the selected one / hide logs |
 | `←` `→` | Scroll logs one line (hold `shift` for half a screen), `g` back to live |
 | `c` | Clear the logs pane |
-| `p` / `R` | Change the proxy port / restart the proxy |
+| `p` / `u` | Change the proxy port / restart the proxy to apply an update |
 | `?` | Show every key |
 | `q` | Quit (apps keep running) |
 

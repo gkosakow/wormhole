@@ -143,7 +143,7 @@ const DOWN_KEYS = ['\x1b[B', 'j'];
 const ENTER_KEYS = ['\r', '\n'];
 const RESTART_APP_KEYS = ['r'];
 const OPEN_APP_KEYS = ['o'];
-const RESTART_PROXY_KEYS = ['R'];
+const RESTART_PROXY_KEYS = ['u'];
 const HELP_KEYS = ['?'];
 const ESCAPE_KEYS = ['\x1b'];
 const FORGET_KEYS = ['x'];
@@ -1019,7 +1019,7 @@ const proxyStateLine = (params) => {
   }
 
   if (probe.version !== codeVersion()) {
-    return `${color.yellow('◐ live, older version')}  ${color.blue(proxyUrl())}${separator}${color.dim('press')} ${color.chip(' R ')} ${color.dim('to restart')}`;
+    return `${color.yellow('◐ live, update ready')}  ${color.blue(proxyUrl())}${separator}${color.dim('press')} ${color.chip(' u ')} ${color.dim('to apply')}`;
   }
 
   return `${color.green('● live')}  ${color.blue(proxyUrl())}${separator}${counts}`;
@@ -1045,7 +1045,7 @@ const HELP_LINES = [
   ['g  or  esc', 'jump logs back to live'],
   ['c', 'clear the logs pane (log files keep everything)'],
   ['l', 'show or hide logs'],
-  ['R', 'restart the proxy'],
+  ['u', 'restart the proxy (applies updates)'],
   ['p', 'change the proxy port'],
   ['?  or  esc', 'show or hide this help'],
   ['q', 'quit (apps keep running, `wormhole stop` stops them)'],
