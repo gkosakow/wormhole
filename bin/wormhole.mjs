@@ -1010,7 +1010,7 @@ const proxyStateLine = (params) => {
   const { probe, runningCount, total } = params;
 
   const separator = '  ';
-  const counts = runningCount > 0 ? `${color.green(String(runningCount))} of ${total} running` : color.dim('nothing running');
+  const counts = runningCount > 0 ? `${color.green(String(runningCount))}/${total} running` : color.dim('nothing running');
 
   if (probe.state === 'free') {
     return `${color.dim('○ off')}  ${color.dim('starts with the first app')}${separator}${counts}`;
