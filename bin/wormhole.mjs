@@ -949,7 +949,7 @@ const whereFor = (app) => {
   }
 
   if (app.route && !isPending(app.route)) {
-    return appPath(app.route.base);
+    return app.route.base;
   }
 
   const found = describe(app);
@@ -958,7 +958,7 @@ const whereFor = (app) => {
     return found.port ? `:${found.port}` : '';
   }
 
-  return found?.base ? appPath(found.base) : '';
+  return found?.base ?? '';
 };
 
 const kindFor = (app) => {
@@ -1004,6 +1004,10 @@ const stackRows = (params) => {
   });
 };
 
+const shownProxyUrl = () => {
+  return proxyUrl().replace(/\/$/, '');
+};
+
 const proxyStateLine = (params) => {
   const { probe, runningCount, total } = params;
 
@@ -1019,10 +1023,10 @@ const proxyStateLine = (params) => {
   }
 
   if (probe.version !== codeVersion()) {
-    return `${color.yellow('◐ live, update ready')}  ${color.blue(proxyUrl())}${separator}${color.dim('press')} ${color.chip(' u ')} ${color.dim('to apply')}`;
+    return `${color.yellow('◐ live, update ready')}  ${color.blue(shownProxyUrl())}${separator}${color.dim('press')} ${color.chip(' u ')} ${color.dim('to apply')}`;
   }
 
-  return `${color.green('● live')}  ${color.blue(proxyUrl())}${separator}${counts}`;
+  return `${color.green('● live')}  ${color.blue(shownProxyUrl())}${separator}${counts}`;
 };
 
 const STATUS_MARKS = {
