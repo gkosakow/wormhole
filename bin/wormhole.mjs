@@ -67,8 +67,8 @@ const color = {
   yellow: (text) => {
     return `\x1b[33m${text}\x1b[0m`;
   },
-  pink: (text) => {
-    return `\x1b[38;5;213m${text}\x1b[0m`;
+  accent: (text) => {
+    return `\x1b[38;5;152m${text}\x1b[0m`;
   },
   faint: (text) => {
     return `\x1b[38;5;239m${text}\x1b[0m`;
@@ -77,7 +77,7 @@ const color = {
     return `\x1b[38;5;75m${text}\x1b[0m`;
   },
   chip: (text) => {
-    return `\x1b[48;5;236m\x1b[38;5;219m${text}\x1b[0m`;
+    return `\x1b[48;5;236m\x1b[38;5;152m${text}\x1b[0m`;
   },
   appPill: (text) => {
     return `\x1b[48;5;23m\x1b[38;5;152m ${text} \x1b[0m`;
@@ -86,7 +86,7 @@ const color = {
     return `\x1b[48;5;237m\x1b[38;5;250m ${text} \x1b[0m`;
   },
   badge: (text) => {
-    return `\x1b[48;5;219m\x1b[30m ${text} \x1b[0m`;
+    return `\x1b[48;5;23m\x1b[38;5;152m ${text} \x1b[0m`;
   },
 };
 
@@ -873,7 +873,7 @@ const stackRows = (params) => {
 
   return list.map((app, index) => {
     const isSelected = index === selectedIndex;
-    const pointer = isSelected ? color.pink('▸') : ' ';
+    const pointer = isSelected ? color.accent('▸') : ' ';
     const number = index < MAX_NUMBERED_APPS ? String(index + 1) : ' ';
     const paddedName = app.name.padEnd(nameWidth);
     const isStopped = app.status === 'stopped';
@@ -1008,7 +1008,7 @@ const createScanPicker = (params) => {
 
     const list = choices.slice(first, first + listHeight).map((found, offset) => {
       const index = first + offset;
-      const pointer = index === cursor ? color.pink('▸') : ' ';
+      const pointer = index === cursor ? color.accent('▸') : ' ';
       const box = picked.has(found.directory) ? color.green('[x]') : color.dim('[ ]');
       const clash = clashFor({
         found,
@@ -1485,7 +1485,7 @@ const liveCommand = async () => {
 
   const statusLine = (hasMessage) => {
     if (portInput !== null) {
-      return `  ${color.bold('new port')} ${portInput}${color.pink('_')}`;
+      return `  ${color.bold('new port')} ${portInput}${color.accent('_')}`;
     }
 
     if (!hasMessage) {
@@ -1584,7 +1584,7 @@ const liveCommand = async () => {
       return liveCaptions;
     }
 
-    const shown = `${TAGLINE.slice(0, typed)}${color.pink(TYPEWRITER_CURSOR)}`;
+    const shown = `${TAGLINE.slice(0, typed)}${color.accent(TYPEWRITER_CURSOR)}`;
 
     return {
       ...liveCaptions,
@@ -1833,7 +1833,7 @@ const liveCommand = async () => {
     }
 
     if (scanFolderInput !== null) {
-      return ['', `    ${color.dim('repos folder')}  ${scanFolderInput}${color.pink(TYPEWRITER_CURSOR)}`];
+      return ['', `    ${color.dim('repos folder')}  ${scanFolderInput}${color.accent(TYPEWRITER_CURSOR)}`];
     }
 
     if (showHelp) {
@@ -2624,7 +2624,7 @@ const generalHelp = () => {
   return [
     '',
     `${color.bold('wormhole')} ${color.dim(readVersion())}`,
-    'Run every Vite app on one port, each at its own path.',
+    'Run a whole local stack from one terminal. Vite apps share one port, each at its own path.',
     '',
     color.bold('Usage'),
     '  wormhole [command] [options]',
