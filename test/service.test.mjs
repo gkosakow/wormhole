@@ -10,11 +10,12 @@ test('keeps services out of the proxy routes and drops routes owned by other pro
   const routes = path.join(home, 'routes');
 
   const owner = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', 'wormhole'], { stdio: 'ignore' });
+  const stranger = spawn('sleep', ['60'], { stdio: 'ignore' });
 
   fs.mkdirSync(routes);
   fs.writeFileSync(path.join(routes, 'web'), `5101\t${owner.pid}\t/web\t/code/web`);
   fs.writeFileSync(path.join(routes, 'api'), `8080\t${owner.pid}\t-\t/code/api`);
-  fs.writeFileSync(path.join(routes, 'reused'), `5102\t${process.pid}\t/reused\t/code/reused`);
+  fs.writeFileSync(path.join(routes, 'reused'), `5102\t${stranger.pid}\t/reused\t/code/reused`);
 
   const script = "import { readAppRoutes, readRoutes } from './lib/state.mjs'; console.log(readRoutes().length, readAppRoutes().map((route) => { return route.name; }).join());";
   const output = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
@@ -25,6 +26,7 @@ test('keeps services out of the proxy routes and drops routes owned by other pro
   }).toString().trim();
 
   owner.kill();
+  stranger.kill();
 
   assert.equal(output, '2 web');
   assert.equal(fs.existsSync(path.join(routes, 'reused')), false);

@@ -105,8 +105,6 @@ const IGNITE_SECONDS = 1.5;
 const RED_GLOW_STRENGTH = 0.5;
 const RED_GLOW_SECONDS = 3.5;
 const TYPEWRITER_CURSOR = '▍';
-const IDLE_AFTER_MS = 60 * 1000;
-const IDLE_FPS = 8;
 const BANNER_WARMUP_FRAMES = 40;
 const BANNER_INDENT = '  ';
 const TRUECOLOR_TERMS = ['truecolor', '24bit'];
@@ -1474,8 +1472,6 @@ const liveCommand = async () => {
   let isDirty = true;
   let wasShowingMessage = false;
   let isFocused = true;
-  let lastActivityAt = Date.now();
-  let idleTicks = 0;
   const cellParts = new Map();
   let lastFrameAt = performance.now();
   let bannerSeconds = 0;
@@ -1507,7 +1503,6 @@ const liveCommand = async () => {
     backlogLines: LIVE_LOG_BACKLOG_LINES,
     onLines: (name, lines, colorIndex) => {
       isDirty = true;
-      lastActivityAt = Date.now();
 
       for (const line of lines) {
         logSequence += 1;
@@ -2327,14 +2322,6 @@ const liveCommand = async () => {
       return;
     }
 
-    const isIdle = Date.now() - lastActivityAt > IDLE_AFTER_MS;
-
-    idleTicks = (idleTicks + 1) % Math.round(LIVE_FPS / IDLE_FPS);
-
-    if (isIdle && idleTicks !== 0) {
-      return;
-    }
-
     if (bannerTopRow > 0) {
       patchBanner();
     }
@@ -2609,7 +2596,6 @@ const liveCommand = async () => {
       if (input.includes(FOCUS_IN)) {
         isFocused = true;
         isDirty = true;
-        lastActivityAt = Date.now();
       }
 
       const keys = input.replaceAll(FOCUS_IN, '').replaceAll(FOCUS_OUT, '');
@@ -2618,7 +2604,6 @@ const liveCommand = async () => {
         return;
       }
 
-      lastActivityAt = Date.now();
 
       for (const key of keys.match(KEY_PATTERN)) {
         keyQueue = keyQueue.then(() => {
