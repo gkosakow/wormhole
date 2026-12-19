@@ -75,7 +75,7 @@ Skip the `Local:` URL Vite prints. It bypasses wormhole, so login breaks there.
 
 ## How it works
 
-The shell hook wraps `npm`, `pnpm` and `yarn`. A `dev` command starts the proxy if needed, runs Vite on a free port and routes its `base` path to it. Any repo whose `dev` script isn't Vite runs as a service on its own port. The proxy only listens on localhost. State lives in `~/.wormhole`.
+The shell hook wraps `npm`, `pnpm` and `yarn`. A `dev` command starts the proxy if needed, runs Vite on a free port and routes its `base` path to it. Any repo whose `dev` script isn't Vite runs as a service on its own port. The proxy only listens on localhost, and exits after 5 minutes with no apps running (the next app starts it again). State lives in `~/.wormhole`.
 
 No dependencies. `npm test` runs the tests.
 
