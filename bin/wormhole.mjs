@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { STATUS_PATH, VERSION_HEADER, startProxy } from '../lib/proxy.mjs';
-import { clashFor, describeFolder, isViteScript, readDevScript, readScript, scanFolders } from '../lib/scan.mjs';
+import { clashFor, describeFolder, isViteScript, readDevScript, readScript, readViteBase, scanFolders } from '../lib/scan.mjs';
 import { SPIRAL_CENTER_ROW, createBanner } from '../lib/spiral.mjs';
 import { appRgb, createLogReader, fitToWidth, followAppLogs, padToWidth, paintApp, prefixFor } from '../lib/watch.mjs';
 import {
@@ -30,6 +30,7 @@ import {
   isPending,
   isService,
   isValidPort,
+  readAppRoutes,
   readApps,
   readRoutes,
   readScanFolder,
@@ -587,9 +588,21 @@ const announceWhenReady = async (params) => {
       continue;
     }
 
-    const sharedWith = readRoutes().find((route) => {
-      return route.base === base && route.name !== name;
+    const holder = pathHolder({
+      name,
+      base,
     });
+
+    if (holder) {
+      writeRoute({
+        name,
+        port,
+        base: SERVICE_BASE,
+        directory: process.cwd(),
+      });
+      console.log(color.yellow(`\n  ${base} is taken by ${holder.name}, so ${name} runs on its own at http://localhost:${port}/\n`));
+      return;
+    }
 
     writeRoute({
       name,
@@ -601,10 +614,6 @@ const announceWhenReady = async (params) => {
     console.log(`\n  ${color.badge('wormhole ready')}  ${color.bold(color.green(proxyUrl(appPath(base))))}`);
     console.log(color.dim(`  use this URL, not Vite's Local one. ${CONTROL_CENTER_HINT}\n`));
 
-    if (sharedWith) {
-      console.log(color.yellow(`  ${sharedWith.name} also uses ${base}. This app takes it over until it stops.\n`));
-    }
-
     if (opensBrowser) {
       openBrowser(proxyUrl(appPath(base)));
     }
@@ -615,7 +624,7 @@ const announceWhenReady = async (params) => {
   console.error(color.yellow(`\n  wormhole: ${name} did not answer on :${port} within ${START_TIMEOUT_MS / 1000}s. It is still running. Stop it with enter or wormhole stop ${name}.\n`));
 };
 
-const descendantPids = () => {
+const descendantPids = (root = process.pid) => {
   const children = new Map();
 
   for (const line of runQuietly('ps', ['-A', '-o', 'pid=,ppid=']).split('\n')) {
@@ -625,7 +634,7 @@ const descendantPids = () => {
   }
 
   const descendants = [];
-  const queue = [process.pid];
+  const queue = [root];
 
   while (queue.length > 0) {
     const pid = queue.shift();
@@ -738,7 +747,7 @@ const runWithLog = (params) => {
   }
 
   const forwardSignal = (signal) => {
-    for (const pid of descendantPids()) {
+    for (const pid of [child.pid, ...descendantPids(child.pid)]) {
       try {
         process.kill(pid, signal);
       } catch {
@@ -764,6 +773,14 @@ const runWithLog = (params) => {
   });
 };
 
+const pathHolder = (params) => {
+  const { name, base } = params;
+
+  return readAppRoutes().find((route) => {
+    return route.base === base && route.name !== name;
+  });
+};
+
 const runApp = async (fallback) => {
   const devScript = readDevScript();
 
@@ -782,7 +799,12 @@ const runApp = async (fallback) => {
     directory: process.cwd(),
     apps: readApps(),
   });
-  const isVite = isViteScript(devScript);
+  const expectedBase = isViteScript(devScript) ? readViteBase(process.cwd()) : null;
+  const holder = expectedBase ? pathHolder({
+    name,
+    base: expectedBase,
+  }) : null;
+  const isVite = isViteScript(devScript) && !holder;
   const extras = extraDevArgs(fallback);
   const scriptWithArgs = extras ? `${devScript} ${extras}` : devScript;
   const predev = readScript('predev');
@@ -810,6 +832,10 @@ const runApp = async (fallback) => {
     name,
     directory: process.cwd(),
   });
+
+  if (holder) {
+    console.log(color.yellow(`\n  ${expectedBase} is taken by ${holder.name}, so ${name} runs on its own port\n`));
+  }
 
   if (!isVite) {
     runWithLog({
@@ -1118,8 +1144,12 @@ const whereFor = (app) => {
 };
 
 const kindFor = (app) => {
-  if (app.route) {
-    return isService(app.route) ? 'service' : 'app';
+  if (app.route && !isService(app.route)) {
+    return 'app';
+  }
+
+  if (app.route && describe(app)?.kind !== 'app') {
+    return 'service';
   }
 
   return describe(app)?.kind ?? 'app';

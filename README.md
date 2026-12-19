@@ -30,7 +30,7 @@ exec zsh
 
 1. Run `wormhole` and press `a` to scan a folder of repos. Pick the apps and services to add. Nothing starts yet.
 2. Select one and press `enter` to start it, `o` to open it.
-3. For Vite apps sharing the port, give each its own `base` in `vite.config.ts`, like `base: '/admin/'`. One app can keep `/`.
+3. For Vite apps sharing the port, give each its own `base` in `vite.config.ts`, like `base: '/admin/'`. One app can keep `/`. When a second app wants a path that's taken, it runs on its own port instead (`app  :5173` in the stack).
 
 Running `pnpm dev` in an app's folder works too, and the app shows up in the control center. Apps keep running after the control center closes. `wormhole stop` stops everything.
 
