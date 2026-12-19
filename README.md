@@ -2,7 +2,9 @@
 
 ![wormhole: a galaxy flowing into a dark throat, in a starfield](docs/banner.gif)
 
-Runs several Vite apps on one port, each at its own path, so OAuth logins, cookies and CORS keep working locally.
+Runs a whole local stack from one terminal control center: every repo's `dev` script, with start, stop and logs in one place. Frontends, APIs and workers alike.
+
+Vite apps also share one port, each at its own path, so OAuth logins, cookies and CORS keep working:
 
 ```
 localhost:3000/          -> landing
@@ -10,7 +12,7 @@ localhost:3000/admin/    -> admin
 localhost:3000/docs/     -> docs
 ```
 
-APIs and other dev servers run alongside as **services** on their own ports. Everything starts, stops and logs from one terminal control center.
+Everything else runs as a **service** on its own port.
 
 ## Install
 
@@ -26,9 +28,9 @@ exec zsh
 
 ## Use it
 
-1. Give each Vite app its own `base` in `vite.config.ts`, like `base: '/admin/'`. One app can keep `/`.
-2. Run `wormhole` and press `a` to scan a folder of repos. Pick the apps and services to add. Nothing starts yet.
-3. Select an app and press `enter` to start it, `o` to open it.
+1. Run `wormhole` and press `a` to scan a folder of repos. Pick the apps and services to add. Nothing starts yet.
+2. Select one and press `enter` to start it, `o` to open it.
+3. For Vite apps sharing the port, give each its own `base` in `vite.config.ts`, like `base: '/admin/'`. One app can keep `/`.
 
 Running `pnpm dev` in an app's folder works too, and the app shows up in the control center. Apps keep running after the control center closes. `wormhole stop` stops everything.
 

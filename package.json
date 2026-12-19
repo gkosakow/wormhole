@@ -2,7 +2,7 @@
   "name": "wormhole",
   "version": "1.0.0",
   "private": true,
-  "description": "Run multiple local apps on one port",
+  "description": "Run a whole local stack from one terminal",
   "license": "MIT",
   "repository": "github:gkosakow/wormhole",
   "type": "module",
