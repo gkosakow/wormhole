@@ -1,48 +1,61 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { ART_CENTER_COLUMN, ART_WIDTH, SPIRAL_CENTER_ROW, SPIRAL_HEIGHT, renderBanner, renderSpiral } from '../lib/spiral.mjs';
+import { BANNER_HEIGHT, SPIRAL_CENTER_ROW, createBanner } from '../lib/spiral.mjs';
 
-test('renders a fixed-size frame so captions never shift', () => {
-  for (let rotation = 0; rotation < 20; rotation += 0.3) {
-    const lines = renderSpiral({
-      rotation,
-      useColor: false,
-    });
+const ANSI = /\x1b\[[0-9;]*m/g;
+const FRAME_SECONDS = 1 / 60;
 
-    assert.equal(lines.length, SPIRAL_HEIGHT);
+const CAPTIONS = {
+  [SPIRAL_CENTER_ROW - 1]: '\x1b[1mw o r m h o l e\x1b[22m',
+  [SPIRAL_CENTER_ROW]: 'every app, one origin',
+};
 
-    for (const line of lines) {
-      assert.equal([...line].length, ART_WIDTH);
+const renderFrames = (params) => {
+  const { count, colorMode } = params;
+
+  const banner = createBanner();
+  const frames = [];
+
+  for (let frame = 0; frame < count; frame++) {
+    frames.push(banner.render({
+      time: frame * FRAME_SECONDS,
+      delta: FRAME_SECONDS,
+      captions: CAPTIONS,
+      gap: 4,
+      colorMode,
+      random01: () => {
+        return 0.5;
+      },
+    }));
+  }
+
+  return frames;
+};
+
+test('keeps every line of every frame the same width so captions never shift', () => {
+  for (const colorMode of ['none', '256', 'truecolor']) {
+    for (const lines of renderFrames({ count: 120, colorMode })) {
+      assert.equal(lines.length, BANNER_HEIGHT);
+
+      const widths = lines.map((line) => {
+        return [...line.replace(ANSI, '')].length;
+      });
+
+      assert.equal(new Set(widths).size, 1);
     }
   }
 });
 
-test('keeps the center marker in the middle at any rotation', () => {
-  const lines = renderSpiral({
-    rotation: 1.3,
-    useColor: false,
-  });
+test('keeps captions readable with a blank cell on each side', () => {
+  const lines = renderFrames({ count: 1, colorMode: 'none' }).at(-1);
 
-  assert.equal([...lines[SPIRAL_CENTER_ROW]][ART_CENTER_COLUMN], '@');
+  assert.match(lines[SPIRAL_CENTER_ROW], / every app, one origin /);
 });
 
-test('keeps every banner line the same width with captions in the starfield', () => {
-  const captions = {
-    [SPIRAL_CENTER_ROW - 1]: '\x1b[1mw o r m h o l e\x1b[22m',
-    [SPIRAL_CENTER_ROW]: 'all your apps, one place',
-  };
+test('draws the galaxy in braille dots', () => {
+  const lines = renderFrames({ count: 30, colorMode: 'none' }).at(-1);
+  const brailleCells = lines.join('').match(/[\u2801-\u28ff]/g) ?? [];
 
-  for (let rotation = 0; rotation < 20; rotation += 0.3) {
-    const widths = renderBanner({
-      rotation,
-      useColor: false,
-      captions,
-      gap: 4,
-    }).map((line) => {
-      return [...line.replace(/\x1b\[[0-9;]*m/g, '')].length;
-    });
-
-    assert.equal(new Set(widths).size, 1);
-  }
+  assert.ok(brailleCells.length > 100);
 });

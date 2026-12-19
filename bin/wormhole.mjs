@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { STATUS_PATH, VERSION_HEADER, startProxy } from '../lib/proxy.mjs';
-import { SPIRAL_CENTER_ROW, renderBanner } from '../lib/spiral.mjs';
+import { SPIRAL_CENTER_ROW, createBanner } from '../lib/spiral.mjs';
 import { createLogReader, fitToWidth, followAppLogs, paintApp, prefixFor } from '../lib/watch.mjs';
 import {
   APP_LOGS_DIRECTORY,
@@ -70,16 +70,25 @@ const color = {
 };
 
 const BANNER_GAP = 4;
-const TAGLINE = 'all your apps, one place';
+const TAGLINE = 'every app, one origin';
 const CONTROL_CENTER_HINT = 'run `wormhole` for the control center';
-const LIVE_FPS = 60;
-const LIVE_TURNS_PER_SECOND = 0.2;
-const LIVE_DIRECTION = -1;
+const LIVE_FPS = 30;
+const IDLE_AFTER_MS = 60 * 1000;
+const IDLE_FPS = 8;
+const BANNER_WARMUP_FRAMES = 40;
+const BANNER_INDENT = '  ';
+const TRUECOLOR_TERMS = ['truecolor', '24bit'];
 const LIVE_REFRESH_MS = 1000;
 const ROUTE_NAME_WIDTH = 20;
 const ALT_SCREEN_ON = '\x1b[?1049h';
 const ALT_SCREEN_OFF = '\x1b[?1049l';
 const CURSOR_HIDE = '\x1b[?25l';
+const FOCUS_REPORTING_ON = '\x1b[?1004h';
+const FOCUS_REPORTING_OFF = '\x1b[?1004l';
+const FOCUS_IN = '\x1b[I';
+const FOCUS_OUT = '\x1b[O';
+const COLOR_RESET = '\x1b[0m';
+const CELL_PARTS = /^(\x1b\[[0-9;]*m)?([^\x1b]*)(?:\x1b\[0m)?$/u;
 const CURSOR_SHOW = '\x1b[?25h';
 const CURSOR_HOME = '\x1b[H';
 const CLEAR_LINE_END = '\x1b[K';
@@ -120,13 +129,16 @@ const useColorOutput = () => {
   return Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
 };
 
-const bannerLines = (params) => {
-  const {
-    rotation,
-    caption,
-    useColor,
-    hint,
-  } = params;
+const colorModeFor = (useColor) => {
+  if (!useColor) {
+    return 'none';
+  }
+
+  return TRUECOLOR_TERMS.includes(process.env.COLORTERM) ? 'truecolor' : '256';
+};
+
+const bannerCaptions = (params) => {
+  const { caption, useColor, hint } = params;
 
   const captions = {
     [SPIRAL_CENTER_ROW - 1]: useColor ? color.bold('w o r m h o l e') : 'w o r m h o l e',
@@ -138,23 +150,48 @@ const bannerLines = (params) => {
     captions[SPIRAL_CENTER_ROW + 3] = useColor ? color.dim(hint) : hint;
   }
 
-  return renderBanner({
-    rotation,
+  return captions;
+};
+
+const bannerLines = (params) => {
+  const {
+    banner,
+    time,
+    delta,
+    caption,
     useColor,
-    captions,
+    hint,
+  } = params;
+
+  return banner.render({
+    time,
+    delta,
+    captions: bannerCaptions({
+      caption,
+      useColor,
+      hint,
+    }),
     gap: BANNER_GAP,
+    colorMode: colorModeFor(useColor),
   }).map((line) => {
-    return `  ${line}`;
+    return `${BANNER_INDENT}${line}`;
   });
 };
 
 const printBanner = (caption) => {
-  const lines = bannerLines({
-    hint: CONTROL_CENTER_HINT,
-    rotation: 0,
-    caption,
-    useColor: useColorOutput(),
-  });
+  const banner = createBanner();
+  let lines = [];
+
+  for (let frame = 0; frame < BANNER_WARMUP_FRAMES; frame++) {
+    lines = bannerLines({
+      banner,
+      time: frame / LIVE_FPS,
+      delta: 1 / LIVE_FPS,
+      hint: CONTROL_CENTER_HINT,
+      caption,
+      useColor: useColorOutput(),
+    });
+  }
 
   console.log(['', ...lines, ''].join('\n'));
 };
@@ -817,7 +854,23 @@ const liveCommand = async () => {
     return;
   }
 
-  let rotation = 0;
+  const galaxy = createBanner();
+  const liveCaptions = bannerCaptions({
+    caption: TAGLINE,
+    useColor: true,
+  });
+  let previousLines = [];
+  let previousColumns = 0;
+  let previousCells = null;
+  let bannerTopRow = -1;
+  let isDirty = true;
+  let wasShowingMessage = false;
+  let isFocused = true;
+  let lastActivityAt = Date.now();
+  let idleTicks = 0;
+  const cellParts = new Map();
+  const startedAt = performance.now();
+  let lastFrameAt = startedAt;
   let routes = readRoutes();
   let apps = readApps();
   let probe = await probeProxy();
@@ -835,6 +888,9 @@ const liveCommand = async () => {
     names: [],
     backlogLines: LIVE_LOG_BACKLOG_LINES,
     onLines: (name, lines, colorIndex) => {
+      isDirty = true;
+      lastActivityAt = Date.now();
+
       for (const line of lines) {
         logBuffer.push({
           name,
@@ -864,6 +920,7 @@ const liveCommand = async () => {
   };
 
   const flash = (text) => {
+    isDirty = true;
     message = {
       text,
       until: Date.now() + MESSAGE_MS,
@@ -892,6 +949,8 @@ const liveCommand = async () => {
         flash(`${name} did not start, check its logs`);
       }
     }
+
+    isDirty = true;
   };
 
   const startApp = (app) => {
@@ -1101,19 +1160,38 @@ const liveCommand = async () => {
     });
   };
 
+  const nextBannerCells = () => {
+    const now = performance.now();
+    const frameDelta = (now - lastFrameAt) / 1000;
+
+    lastFrameAt = now;
+
+    return galaxy.renderCells({
+      time: (now - startedAt) / 1000,
+      delta: frameDelta,
+      captions: liveCaptions,
+      gap: BANNER_GAP,
+      colorMode: colorModeFor(true),
+    });
+  };
+
   const draw = () => {
+    isDirty = false;
+
     const list = appList();
     const app = selectedApp();
     const columns = process.stdout.columns ?? LIVE_FALLBACK_COLUMNS;
     const hasMessage = message && Date.now() < message.until;
+    const cells = nextBannerCells();
+
+    wasShowingMessage = Boolean(hasMessage);
+    previousCells = cells;
 
     const rows = process.stdout.rows ?? LIVE_FALLBACK_ROWS;
     const banner = [
       ...Array(LIVE_TOP_PADDING_ROWS).fill(''),
-      ...bannerLines({
-        rotation,
-        caption: TAGLINE,
-        useColor: true,
+      ...cells.map((row) => {
+        return `${BANNER_INDENT}${row.join('')}`;
       }),
     ];
     const compactHeader = ['', `  ${color.bold('w o r m h o l e')}  ${color.dim(`${TAGLINE}  ·  ${proxyUrl()}`)}`];
@@ -1132,6 +1210,8 @@ const liveCommand = async () => {
     });
     const fitsBanner = rows - banner.length - details.length - footer.length >= LIVE_MIN_LOG_ROWS;
     const top = [...(fitsBanner ? banner : compactHeader), ...details];
+
+    bannerTopRow = fitsBanner ? LIVE_TOP_PADDING_ROWS + 1 : -1;
     const bodyRows = rows - top.length - footer.length;
     const body = showHelp
       ? helpRows().slice(0, Math.max(0, bodyRows))
@@ -1146,7 +1226,96 @@ const liveCommand = async () => {
       return fitToWidth(line, columns - 1);
     });
 
-    process.stdout.write(`${CURSOR_HOME}${lines.join(`${CLEAR_LINE_END}\n`)}${CLEAR_LINE_END}${CLEAR_SCREEN_END}`);
+    const isNewLayout = lines.length !== previousLines.length || columns !== previousColumns;
+
+    if (isNewLayout) {
+      process.stdout.write(`${CURSOR_HOME}${lines.join(`${CLEAR_LINE_END}\n`)}${CLEAR_LINE_END}${CLEAR_SCREEN_END}`);
+    } else {
+      const changed = lines.map((line, index) => {
+        return line === previousLines[index] ? '' : `\x1b[${index + 1};1H${line}${CLEAR_LINE_END}`;
+      });
+
+      process.stdout.write(changed.join(''));
+    }
+
+    previousLines = lines;
+    previousColumns = columns;
+  };
+
+  const patchBanner = () => {
+    const cells = nextBannerCells();
+    const lastColumn = (process.stdout.columns ?? LIVE_FALLBACK_COLUMNS) - 1 - BANNER_INDENT.length;
+    let patch = '';
+    let currentColor = null;
+
+    cells.forEach((row, rowIndex) => {
+      let isInRun = false;
+
+      row.forEach((cell, column) => {
+        const isSame = cell === previousCells[rowIndex][column];
+
+        if (isSame || column >= lastColumn || cell === '') {
+          isInRun = false;
+          return;
+        }
+
+        if (!isInRun) {
+          patch += `\x1b[${bannerTopRow + rowIndex};${BANNER_INDENT.length + column + 1}H`;
+        }
+
+        if (!cellParts.has(cell)) {
+          const [, prefix = '', text] = cell.match(CELL_PARTS) ?? [];
+
+          cellParts.set(cell, {
+            prefix,
+            text: text ?? cell,
+          });
+        }
+
+        const parts = cellParts.get(cell);
+        const isVisible = parts.text.trim() !== '';
+
+        if (isVisible && parts.prefix !== currentColor) {
+          patch += parts.prefix || COLOR_RESET;
+          currentColor = parts.prefix;
+        }
+
+        patch += parts.text;
+        isInRun = true;
+      });
+    });
+
+    previousCells = cells;
+
+    if (patch) {
+      process.stdout.write(`${patch}${COLOR_RESET}`);
+    }
+  };
+
+  const tick = () => {
+    if (!isFocused) {
+      return;
+    }
+
+    const isShowingMessage = Boolean(message && Date.now() < message.until);
+    const needsFullDraw = isDirty || isShowingMessage !== wasShowingMessage;
+
+    if (needsFullDraw) {
+      draw();
+      return;
+    }
+
+    const isIdle = Date.now() - lastActivityAt > IDLE_AFTER_MS;
+
+    idleTicks = (idleTicks + 1) % Math.round(LIVE_FPS / IDLE_FPS);
+
+    if (isIdle && idleTicks !== 0) {
+      return;
+    }
+
+    if (bannerTopRow > 0) {
+      patchBanner();
+    }
   };
 
   const quit = () => {
@@ -1252,7 +1421,7 @@ const liveCommand = async () => {
   };
 
   process.on('exit', () => {
-    process.stdout.write(`${CURSOR_SHOW}${ALT_SCREEN_OFF}`);
+    process.stdout.write(`${FOCUS_REPORTING_OFF}${CURSOR_SHOW}${ALT_SCREEN_OFF}`);
   });
   process.on('SIGINT', quit);
   process.on('SIGTERM', quit);
@@ -1262,18 +1431,40 @@ const liveCommand = async () => {
     process.stdin.setRawMode(true);
     process.stdin.resume();
     process.stdin.on('data', (data) => {
-      handleKey(data.toString());
+      const input = data.toString();
+
+      if (input.includes(FOCUS_OUT)) {
+        isFocused = false;
+      }
+
+      if (input.includes(FOCUS_IN)) {
+        isFocused = true;
+        isDirty = true;
+        lastActivityAt = Date.now();
+      }
+
+      const keys = input.replaceAll(FOCUS_IN, '').replaceAll(FOCUS_OUT, '');
+
+      if (!keys) {
+        return;
+      }
+
+      lastActivityAt = Date.now();
+
+      handleKey(keys).then(() => {
+        isDirty = true;
+      });
     });
   }
 
   readLogs();
-  process.stdout.write(`${ALT_SCREEN_ON}${CURSOR_HIDE}`);
+  process.stdout.write(`${ALT_SCREEN_ON}${CURSOR_HIDE}${FOCUS_REPORTING_ON}`);
   draw();
 
-  setInterval(() => {
-    rotation += (LIVE_DIRECTION * LIVE_TURNS_PER_SECOND * Math.PI * 2) / LIVE_FPS;
-    draw();
-  }, 1000 / LIVE_FPS);
+  process.stdout.on('resize', () => {
+    isDirty = true;
+  });
+  setInterval(tick, 1000 / LIVE_FPS);
 
   setInterval(refresh, LIVE_REFRESH_MS);
   setInterval(readLogs, POLL_MS);
