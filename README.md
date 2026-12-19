@@ -1,20 +1,6 @@
 # wormhole
 
-```text
-·..  + .                                 *       .  +      ·  . .
-  .  + +   .   ⠛⠛⠛⠙⠙⠙⠙⠙⠋⠋⠋⠋⠋         +.  . .   . ·     ..   .    ·   .
-.    ..      ⠾⠾⠛⠛⠛⠛⠙  ⠋⠋⠋⠋⠋⠉⠉⠉·    · ·     ·  .         .          ·. ·
-    · .     ⠾⠾⠾⠛ ⠿⠿⠷⠷⠷⠯⠯⠯⠟ ⠉⠉⠉⠉⠁ ·     ·        .   .     + .          ..
-    ·.  .  ⠽⠽⠽ ⣾⣾⣾⠿   .⠯⠟⠟⠟⠟⠉⠉⠉⠁⠁    .   ·          .·. ·   ..    . ·
-     ..    ⠽⠽  ⣽⣽  ⣯⣟⡿⢿⢿ ⠟⠟⠻⠻ ⠁⠁⠁   ..      w o r m h o l e    +  ..
-       ⠁⠁⠁ ⠻⠻⠻ ⣻⣻  ⣿@  ⣻⣻ ⠻⠻⠻ ⠁⠁⠁         · all your apps, one place
-.  ·  .⠁⠁⠁ ⠻⠻⠟⠟ ⢿⢿⡿⣟⣯  ⣽⣽  ⠽⠽               http://localhost:3000/ .. .  .
-    ·  ⠁⠁⠉⠉⠉⠟⠟⠟⠟⠯    ⠿⣾⣾⣾ ⠽⠽⠽          ·             .   .  ·
-   .    ⠁⠉⠉⠉⠉ ⠟⠯⠯⠯⠷⠷⠷⠿⠿ ⠛⠾⠾⠾        . .       . .      .                 .
- ·     ·  ⠉⠉⠉⠋⠋⠋⠋⠋  ⠙⠛⠛⠛⠛⠾⠾        .    .   .    .            ..
-            ⠋⠋⠋⠋⠋⠙⠙⠙⠙⠙⠛⠛⠛ ..    .        .     ·   *  .  .    ·
-.      .    · ·          .        *  . ·     .           · .       .
-```
+![wormhole spinning in a starfield](docs/wormhole.gif)
 
 Run Vite apps on one port, each at its own path, alongside APIs and gateways, all from one control center. Login keeps working because every app shares one origin.
 
