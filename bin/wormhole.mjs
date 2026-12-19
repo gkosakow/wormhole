@@ -47,6 +47,7 @@ const POLL_MS = 200;
 const PROXY_WAIT_ATTEMPTS = 30;
 const APP_WAIT_ATTEMPTS = 300;
 const LOG_TAIL_LINES = 50;
+const FAILURE_LOG_LINES = 20;
 const WATCH_BACKLOG_LINES = 10;
 const APP_LOG_MAX_BYTES = 10 * 1024 * 1024;
 const HOOK_START = '# >>> wormhole >>>';
@@ -93,6 +94,22 @@ const color = {
   },
 };
 
+const PLAIN_OUTPUT = !process.stdout.isTTY || Boolean(process.env.NO_COLOR);
+
+if (PLAIN_OUTPUT) {
+  for (const name of Object.keys(color)) {
+    color[name] = (text) => {
+      return text;
+    };
+  }
+}
+
+const ANSI_ESCAPES = /\x1b\[[0-9;?]*[A-Za-z]/g;
+
+const plainText = (text) => {
+  return text.replace(ANSI_ESCAPES, '');
+};
+
 const BANNER_GAP = 4;
 const TAGLINE = 'your whole stack, folded into one';
 const CONTROL_CENTER_HINT = process.env.WORMHOLE_DETACHED === '1' ? '' : 'run `wormhole` for the control center';
@@ -104,6 +121,8 @@ const DORMANT_SPEED = 0.5;
 const IGNITE_SECONDS = 1.5;
 const RED_GLOW_STRENGTH = 0.5;
 const RED_GLOW_SECONDS = 3.5;
+const DORMANT_ORBIT_RGB = [118, 118, 128];
+const ORBIT_GRAY_STEPS = 10;
 const TYPEWRITER_CURSOR = '▍';
 const BANNER_WARMUP_FRAMES = 40;
 const BANNER_INDENT = '  ';
@@ -142,6 +161,7 @@ const ENTER_KEYS = ['\r', '\n'];
 const RESTART_APP_KEYS = ['r'];
 const OPEN_APP_KEYS = ['o'];
 const RESTART_PROXY_KEYS = ['u'];
+const TOGGLE_PROXY_KEYS = ['w'];
 const HELP_KEYS = ['?'];
 const ESCAPE_KEYS = ['\x1b'];
 const FORGET_KEYS = ['x'];
@@ -902,6 +922,37 @@ const routeUrl = (route) => {
   return proxyUrl(appPath(route.base));
 };
 
+const PROXY_STATE_NAMES = {
+  proxy: 'live',
+  free: 'off',
+  other: 'port-taken',
+};
+
+const statusJson = (params) => {
+  const { probe, list } = params;
+
+  return {
+    proxy: {
+      state: PROXY_STATE_NAMES[probe.state],
+      url: proxyUrl(),
+      isOutdated: probe.state === 'proxy' && probe.version !== codeVersion(),
+    },
+    apps: list.map((app) => {
+      const isLive = app.status === 'running' && app.route?.port > 0;
+
+      return {
+        name: app.name,
+        kind: kindFor(app),
+        status: app.status,
+        url: isLive ? routeUrl(app.route) : null,
+        port: app.route?.port || null,
+        pid: app.route?.pid ?? null,
+        directory: app.directory,
+      };
+    }),
+  };
+};
+
 const showStatus = async () => {
   const probe = await probeProxy();
   const list = buildAppList({
@@ -909,18 +960,125 @@ const showStatus = async () => {
     routes: readRoutes(),
     startingNames: [],
   });
+
+  if (commandArgs.includes('--json')) {
+    console.log(JSON.stringify(statusJson({
+      probe,
+      list,
+    }), null, 2));
+    return;
+  }
+
   const runningCount = list.filter((listed) => {
     return listed.status === 'running';
   }).length;
-
-  console.log(['', `  ${proxyStateLine({
+  const rows = list.length > 0 ? stackRows({
+    list,
+    selectedIndex: -1,
+  }) : [`  ${color.dim('no apps yet. Add one with wormhole add <folder> or wormhole scan')}`];
+  const text = ['', `  ${proxyStateLine({
     probe,
     runningCount,
     total: list.length,
-  })}`, '', `  ${color.bold('stack')}`, ...stackRows({
-    list,
-    selectedIndex: -1,
-  }), ''].join('\n'));
+  })}`, '', `  ${color.bold('stack')}`, ...rows, ''].join('\n');
+
+  console.log(PLAIN_OUTPUT ? plainText(text) : text);
+};
+
+const findApp = (name) => {
+  const app = readApps().find((candidate) => {
+    return candidate.name === name;
+  });
+
+  if (!app) {
+    fail(`no app named ${name}. See wormhole status, or add it with wormhole add <folder>`);
+  }
+
+  return app;
+};
+
+const lastLogLines = (params) => {
+  const { name, count } = params;
+
+  try {
+    return plainText(fs.readFileSync(appLogFile(name), 'utf8')).trimEnd().split('\n').slice(-count).join('\n');
+  } catch {
+    return '';
+  }
+};
+
+const waitUntilUp = async (params) => {
+  const { name, pid } = params;
+
+  const deadline = Date.now() + START_TIMEOUT_MS;
+
+  while (Date.now() < deadline) {
+    const route = readRoutes().find((candidate) => {
+      return candidate.name === name;
+    });
+
+    if (route && !isPending(route) && route.port > 0) {
+      return route;
+    }
+
+    if (!isAlive(pid)) {
+      return null;
+    }
+
+    await sleep(POLL_MS);
+  }
+
+  return undefined;
+};
+
+const startOne = async (name) => {
+  const app = findApp(name);
+  const running = readRoutes().find((route) => {
+    return route.name === name;
+  });
+
+  if (running && !isPending(running) && running.port > 0) {
+    say(`${name} is already running at ${routeUrl(running)}`);
+    return;
+  }
+
+  if (running) {
+    fail(`${name} is already starting (pid ${running.pid})`);
+  }
+
+  const pid = startAppInBackground({
+    name,
+    directory: app.directory,
+  });
+  const route = await waitUntilUp({
+    name,
+    pid,
+  });
+
+  if (route) {
+    say(`${name} is running at ${routeUrl(route)}`);
+    return;
+  }
+
+  if (route === null) {
+    console.error(lastLogLines({
+      name,
+      count: FAILURE_LOG_LINES,
+    }));
+    fail(`${name} did not start. The lines above are the end of its log`);
+  }
+
+  fail(`${name} is still starting after ${START_TIMEOUT_MS / 1000}s. Check wormhole logs ${name}, or stop it with wormhole stop ${name}`);
+};
+
+const startCommand = async () => {
+  const [name] = commandArgs;
+
+  if (!name) {
+    fail('which app? Usage: wormhole start <app>');
+  }
+
+  await startOne(name);
 };
 
 const kindPill = (kind) => {
@@ -1013,7 +1171,7 @@ const proxyStateLine = (params) => {
   const counts = runningCount > 0 ? `${color.green(String(runningCount))}/${total} running` : color.dim('nothing running');
 
   if (probe.state === 'free') {
-    return `${color.dim('○ off')}  ${color.dim('starts with the first app')}${separator}${counts}`;
+    return `${color.dim('○ off')}  ${color.dim('press')} ${color.chip(' w ')} ${color.dim('to start')}${separator}${counts}`;
   }
 
   if (probe.state === 'other') {
@@ -1024,7 +1182,7 @@ const proxyStateLine = (params) => {
     return `${color.yellow('◐ live, update ready')}  ${color.blue(shownProxyUrl())}${separator}${color.dim('press')} ${color.chip(' u ')} ${color.dim('to apply')}`;
   }
 
-  return `${color.green('● live')}  ${color.blue(shownProxyUrl())}${separator}${counts}`;
+  return `${color.green('● live')}  ${color.blue(shownProxyUrl())}${separator}${counts}${separator}${color.faint('w: stop')}`;
 };
 
 const STATUS_MARKS = {
@@ -1047,6 +1205,7 @@ const HELP_LINES = [
   ['g  or  esc', 'jump logs back to live'],
   ['c', 'clear the logs pane (log files keep everything)'],
   ['l', 'show or hide logs'],
+  ['w', 'stop or start the proxy'],
   ['u', 'restart the proxy (applies updates)'],
   ['p', 'change the proxy port'],
   ['?  or  esc', 'show or hide this help'],
@@ -1675,6 +1834,26 @@ const liveCommand = async () => {
     flash(`forgot ${app.name}. Running pnpm dev in its folder adds it back`, 'ok');
   };
 
+  const toggleProxy = async () => {
+    if (probe.state === 'other') {
+      flash(`port ${PROXY_PORT} is used by another program. Press p to pick another`, 'warn');
+      return;
+    }
+
+    if (probe.state === 'proxy') {
+      flash('stopping the proxy...');
+      await stopProxy();
+      await refresh();
+      flash(`proxy stopped. Apps keep running, but ${shownProxyUrl()} is down until w or the next app start`, 'ok');
+      return;
+    }
+
+    flash('starting the proxy...');
+    await launchProxy();
+    await refresh();
+    flash('proxy started', 'ok');
+  };
+
   const restartProxy = async () => {
     flash('restarting the proxy...');
     await stopProxy();
@@ -1946,6 +2125,16 @@ const liveCommand = async () => {
 
     galaxySeconds += frameDelta * (DORMANT_SPEED + (1 - DORMANT_SPEED) * eased);
 
+    const grayness = Math.round((1 - eased) * ORBIT_GRAY_STEPS) / ORBIT_GRAY_STEPS;
+    const shownOrbiters = grayness === 0 ? orbiters : orbiters.map((orbiter) => {
+      return {
+        ...orbiter,
+        rgb: orbiter.rgb.map((value, channel) => {
+          return Math.round(value + (DORMANT_ORBIT_RGB[channel] - value) * grayness);
+        }),
+      };
+    });
+
     return galaxy.renderFrame({
       time: bannerSeconds,
       galaxyTime: galaxySeconds,
@@ -1953,7 +2142,7 @@ const liveCommand = async () => {
       glow: probe.state === 'other' ? redPulse * RED_GLOW_STRENGTH * (1 - eased) : 0,
       delta: frameDelta,
       captions: typedCaptions(),
-      orbiters,
+      orbiters: shownOrbiters,
       gap: BANNER_GAP,
       width: boxWidthFor(process.stdout.columns ?? LIVE_FALLBACK_COLUMNS),
       colorMode: bannerColorMode,
@@ -2545,6 +2734,11 @@ const liveCommand = async () => {
       return;
     }
 
+    if (TOGGLE_PROXY_KEYS.includes(key)) {
+      await toggleProxy();
+      return;
+    }
+
     if (RESTART_PROXY_KEYS.includes(key)) {
       await restartProxy();
       return;
@@ -2688,12 +2882,54 @@ const stopCommand = async () => {
 };
 
 const restartCommand = async () => {
+  const [name] = commandArgs;
+
+  if (name) {
+    findApp(name);
+
+    const route = readRoutes().find((candidate) => {
+      return candidate.name === name;
+    });
+
+    if (route) {
+      stopAppProcess(route.pid);
+      await waitForExit(route.pid);
+    }
+
+    await startOne(name);
+    return;
+  }
+
   await stopProxy();
   await launchProxy();
   printBanner('reopened');
 };
 
 const logsCommand = () => {
+  const linesFlag = commandArgs.indexOf('--lines');
+  const count = linesFlag === -1 ? LOG_TAIL_LINES : Number(commandArgs[linesFlag + 1]);
+  const [name] = commandArgs.filter((argument, index) => {
+    return index !== linesFlag && index !== linesFlag + 1;
+  });
+
+  if (!Number.isInteger(count) || count <= 0) {
+    fail('--lines needs a positive number, like --lines 50');
+  }
+
+  if (name) {
+    findApp(name);
+    console.log(lastLogLines({
+      name,
+      count,
+    }));
+    return;
+  }
+
+  if (linesFlag !== -1) {
+    console.log(fs.existsSync(LOG_FILE) ? fs.readFileSync(LOG_FILE, 'utf8').trimEnd().split('\n').slice(-count).join('\n') : '');
+    return;
+  }
+
   fs.mkdirSync(STATE_DIRECTORY, { recursive: true });
   fs.appendFileSync(LOG_FILE, '');
 
@@ -2917,6 +3153,50 @@ const isOurLink = () => {
   }
 };
 
+const SKILL_SOURCE = path.join(CODE_DIRECTORY, 'skills', 'wormhole');
+const CLAUDE_DIRECTORY = path.join(os.homedir(), '.claude');
+const SKILL_LINK = path.join(CLAUDE_DIRECTORY, 'skills', 'wormhole');
+
+const isOurSkillLink = () => {
+  try {
+    return fs.lstatSync(SKILL_LINK).isSymbolicLink() && fs.realpathSync(SKILL_LINK) === fs.realpathSync(SKILL_SOURCE);
+  } catch {
+    return false;
+  }
+};
+
+const linkSkill = () => {
+  const canLink = fs.existsSync(CLAUDE_DIRECTORY) && fs.existsSync(SKILL_SOURCE);
+
+  if (!canLink) {
+    return;
+  }
+
+  let isTaken = false;
+
+  try {
+    isTaken = Boolean(fs.lstatSync(SKILL_LINK)) && !fs.lstatSync(SKILL_LINK).isSymbolicLink();
+  } catch {
+    isTaken = false;
+  }
+
+  if (isTaken) {
+    say(color.yellow(`${SKILL_LINK.replace(os.homedir(), '~')} already exists, so the agent skill was left alone`));
+    return;
+  }
+
+  fs.mkdirSync(path.dirname(SKILL_LINK), { recursive: true });
+  fs.rmSync(SKILL_LINK, { force: true });
+  fs.symlinkSync(SKILL_SOURCE, SKILL_LINK);
+  say(`linked the agent skill into ${SKILL_LINK.replace(os.homedir(), '~')}`);
+};
+
+const unlinkSkill = () => {
+  if (isOurSkillLink()) {
+    fs.rmSync(SKILL_LINK, { force: true });
+  }
+};
+
 const linkIntoPath = () => {
   fs.mkdirSync(LINK_DIRECTORY, { recursive: true });
 
@@ -2979,10 +3259,17 @@ const COMMANDS = [
   },
   {
     name: 'status',
-    usage: 'status',
-    summary: 'List running apps and their URLs',
-    details: 'Also shows whether the proxy is running and up to date.',
+    usage: 'status [--json]',
+    summary: 'List apps, whether they run, and their URLs',
+    details: 'Also shows whether the proxy is running and up to date. --json prints the same as JSON for scripts and AI agents.',
     run: showStatus,
+  },
+  {
+    name: 'start',
+    usage: 'start <app>',
+    summary: 'Start an app in the background and wait until it is up',
+    details: 'Prints its URL and exits. Exits non-zero with the end of its log if it fails to start. The app shows up in the control center like any other.',
+    run: startCommand,
   },
   {
     name: 'stop',
@@ -2993,9 +3280,9 @@ const COMMANDS = [
   },
   {
     name: 'restart',
-    usage: 'restart',
-    summary: 'Restart the proxy',
-    details: 'Running apps keep their routes.',
+    usage: 'restart [app]',
+    summary: 'Restart one app, or the proxy',
+    details: 'With an app, stops it and starts it again, then waits until it is up. With no app, restarts the proxy, and running apps keep their routes.',
     run: restartCommand,
   },
   {
@@ -3007,9 +3294,9 @@ const COMMANDS = [
   },
   {
     name: 'logs',
-    usage: 'logs',
-    summary: "Follow the proxy's own log",
-    details: `The log lives at ${LOG_FILE.replace(os.homedir(), '~')}.`,
+    usage: 'logs [app] [--lines n]',
+    summary: "Print an app's recent log, or follow the proxy's own log",
+    details: `With an app, prints its last ${LOG_TAIL_LINES} lines (or --lines n) and exits. With no app, follows the proxy log at ${LOG_FILE.replace(os.homedir(), '~')}.`,
     run: logsCommand,
   },
   {
@@ -3023,10 +3310,11 @@ const COMMANDS = [
     name: 'install',
     usage: 'install',
     summary: 'Add the shell hook and put wormhole on PATH',
-    details: `Writes a marked block into your shell rc file and links ${LINK_PATH.replace(os.homedir(), '~')}. Safe to run again.`,
+    details: `Writes a marked block into your shell rc file and links ${LINK_PATH.replace(os.homedir(), '~')}. With Claude Code installed, also links the agent skill into ~/.claude/skills. Safe to run again.`,
     run: () => {
       installCommand();
       linkIntoPath();
+      linkSkill();
     },
   },
   {
@@ -3036,6 +3324,7 @@ const COMMANDS = [
     details: 'Also removes the PATH link. Registered apps and logs stay in ~/.wormhole.',
     run: async () => {
       unlinkFromPath();
+      unlinkSkill();
       await uninstallCommand();
     },
   },

@@ -48,6 +48,7 @@ Skip the `Local:` URL Vite prints. It bypasses wormhole, so login breaks there.
 | `tab` / `l` | Logs for every app or the selected one / hide logs |
 | `←` `→` | Scroll logs one line (hold `shift` for half a screen), `g` back to live |
 | `c` | Clear the logs pane |
+| `w` | Stop or start the proxy |
 | `p` / `u` | Change the proxy port / restart the proxy to apply an update |
 | `?` | Show every key |
 | `q` | Quit (apps keep running) |
@@ -58,12 +59,21 @@ Skip the `Local:` URL Vite prints. It bypasses wormhole, so login breaks there.
 | --- | --- |
 | `wormhole` | Open the control center |
 | `wormhole scan [folder]` | Find apps and services and pick which to add |
-| `wormhole status` | List running apps and their URLs |
+| `wormhole status [--json]` | List apps, whether they run, and their URLs |
+| `wormhole start <app>` | Start an app in the background, wait until it's up, print its URL |
+| `wormhole restart <app>` | Restart one app |
+| `wormhole logs <app> --lines 50` | Print an app's recent log and exit |
 | `wormhole stop [app]` | Stop one app, or every app and the proxy |
 | `wormhole port [number]` | Show or change the proxy port (default 3000) |
 | `WORMHOLE=0 pnpm dev` | Run one app without wormhole |
 
 `wormhole --help` lists the rest.
+
+## AI agents
+
+Agents use the same commands, which never wait for input and exit non-zero on failure: `wormhole status --json`, `wormhole start <app>`, `wormhole logs <app> --lines 50`. Anything an agent starts shows up in the control center.
+
+`wormhole install` links an agent skill into `~/.claude/skills/wormhole` when Claude Code is installed. The skill tells agents to use these commands instead of `pnpm dev`, which never returns. For other agents, copy [`skills/wormhole/SKILL.md`](skills/wormhole/SKILL.md) into their instructions file, such as `AGENTS.md`.
 
 ## Troubleshooting
 
