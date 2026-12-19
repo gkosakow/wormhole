@@ -11,7 +11,7 @@ test('keeps services out of the proxy routes', () => {
 
   fs.mkdirSync(routes);
   fs.writeFileSync(path.join(routes, 'web'), `5101\t${process.pid}\t/web\t/code/web`);
-  fs.writeFileSync(path.join(routes, 'api'), `5158\t${process.pid}\t-\t/code/api`);
+  fs.writeFileSync(path.join(routes, 'api'), `8080\t${process.pid}\t-\t/code/api`);
 
   const script = "import { readAppRoutes, readRoutes } from './lib/state.mjs'; console.log(readRoutes().length, readAppRoutes().map((route) => { return route.name; }).join());";
   const output = execFileSync(process.execPath, ['--input-type=module', '-e', script], {

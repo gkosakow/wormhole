@@ -42,7 +42,7 @@ node ~/wormhole/bin/wormhole.mjs install
 Any repo whose `dev` script doesn't start with `vite` (an API, a gateway, a worker) runs as a **service**. It shows up in the control center with its logs, and starts and stops like an app, but keeps its own port and skips the proxy. wormhole finds the port by watching what the service listens on, so nothing needs configuring.
 
 ```
-  1 ● shepherd-api   http://localhost:5158/  :5158  up 3m  service
+  1 ● api            http://localhost:8080/  :8080  up 3m  service
 ```
 
 ## Set up each app

@@ -69,6 +69,6 @@ test('marks an app as starting until its route appears', () => {
 });
 
 test('app URLs end with a slash so Vite serves them', () => {
-  assert.equal(appPath('/territory'), '/territory/');
+  assert.equal(appPath('/admin'), '/admin/');
   assert.equal(appPath('/'), '/');
 });
