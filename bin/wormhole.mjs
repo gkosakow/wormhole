@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { STATUS_PATH, VERSION_HEADER, startProxy } from '../lib/proxy.mjs';
+import { clashFor, describeFolder, isViteScript, readDevScript, scanFolders } from '../lib/scan.mjs';
 import { SPIRAL_CENTER_ROW, createBanner } from '../lib/spiral.mjs';
 import { createLogReader, fitToWidth, followAppLogs, paintApp, prefixFor } from '../lib/watch.mjs';
 import {
@@ -29,9 +30,11 @@ import {
   isValidPort,
   readApps,
   readRoutes,
+  readScanFolder,
   removeApp,
   removeRoute,
   saveProxyPort,
+  saveScanFolder,
   writeApp,
   writeRoute,
 } from '../lib/state.mjs';
@@ -64,8 +67,26 @@ const color = {
   yellow: (text) => {
     return `\x1b[33m${text}\x1b[0m`;
   },
+  pink: (text) => {
+    return `\x1b[38;5;213m${text}\x1b[0m`;
+  },
+  faint: (text) => {
+    return `\x1b[38;5;239m${text}\x1b[0m`;
+  },
+  blue: (text) => {
+    return `\x1b[38;5;75m${text}\x1b[0m`;
+  },
+  chip: (text) => {
+    return `\x1b[48;5;236m\x1b[38;5;219m${text}\x1b[0m`;
+  },
+  appPill: (text) => {
+    return `\x1b[48;5;53m\x1b[38;5;219m ${text} \x1b[0m`;
+  },
+  servicePill: (text) => {
+    return `\x1b[48;5;17m\x1b[38;5;111m ${text} \x1b[0m`;
+  },
   badge: (text) => {
-    return `\x1b[42m\x1b[30m ${text} \x1b[0m`;
+    return `\x1b[48;5;219m\x1b[30m ${text} \x1b[0m`;
   },
 };
 
@@ -73,13 +94,13 @@ const BANNER_GAP = 4;
 const TAGLINE = 'your whole stack, folded into one';
 const CONTROL_CENTER_HINT = 'run `wormhole` for the control center';
 const LIVE_FPS = 30;
+const MAX_BANNER_STEP_SECONDS = 0.25;
 const IDLE_AFTER_MS = 60 * 1000;
 const IDLE_FPS = 8;
 const BANNER_WARMUP_FRAMES = 40;
 const BANNER_INDENT = '  ';
 const TRUECOLOR_TERMS = ['truecolor', '24bit'];
 const LIVE_REFRESH_MS = 1000;
-const ROUTE_NAME_WIDTH = 20;
 const ALT_SCREEN_ON = '\x1b[?1049h';
 const ALT_SCREEN_OFF = '\x1b[?1049l';
 const CURSOR_HIDE = '\x1b[?25l';
@@ -107,6 +128,9 @@ const ESCAPE_KEYS = ['\x1b'];
 const MAX_NUMBERED_APPS = 9;
 const FORGET_KEYS = ['x'];
 const PORT_KEYS = ['p'];
+const SCAN_KEYS = ['a'];
+const PICK_KEYS = [' '];
+const PICK_ALL_KEYS = ['a', 'A'];
 const BACKSPACE_KEYS = ['\x7f', '\b'];
 const MAX_PORT_DIGITS = 5;
 const SERVICE_PORT_POLL_MS = 1000;
@@ -117,12 +141,19 @@ const START_TIMEOUT_MS = 60 * 1000;
 const LIVE_LOG_BACKLOG_LINES = 50;
 const LIVE_LOG_BUFFER_LINES = 1000;
 const LIVE_LOG_PREFIX_EXTRA = 6;
-const FOOTER_KEYS = ['↑↓ select', 'enter start/stop', 'r restart', 'o open', 'x forget', 'p port', 'tab logs', '? help', 'q quit'];
+const FOOTER_KEYS = [['enter', 'start/stop'], ['o', 'open'], ['r', 'restart'], ['a', 'add'], ['tab', 'logs'], ['?', 'more'], ['q', 'quit']];
+const SCAN_FOOTER_KEYS = [['space', 'pick'], ['a', 'all'], ['enter', 'add'], ['esc', 'cancel']];
+const FOLDER_FOOTER_KEYS = [['enter', 'scan'], ['tab', 'complete'], ['esc', 'cancel']];
+const PORT_FOOTER_KEYS = [['enter', 'save'], ['esc', 'cancel']];
+const PILL_WIDTH = 9;
 const FOOTER_INDENT = '  ';
-const FOOTER_SEPARATOR = ' · ';
+const FOOTER_SEPARATOR = '   ';
 const LIVE_TOP_PADDING_ROWS = 2;
 const LIVE_MIN_LOG_ROWS = 4;
 const LIVE_FALLBACK_ROWS = 40;
+const SCAN_HEADER_ROWS = 2;
+const COMMON_CODE_FOLDERS = ['Documents/Code', 'Code', 'code', 'dev', 'projects', 'src', 'repos'];
+const TAB_KEYS = ['\t'];
 const LIVE_FALLBACK_COLUMNS = 120;
 
 const useColorOutput = () => {
@@ -138,13 +169,21 @@ const colorModeFor = (useColor) => {
 };
 
 const bannerCaptions = (params) => {
-  const { caption, useColor, hint } = params;
+  const {
+    caption,
+    useColor,
+    hint,
+    showUrl = true,
+  } = params;
 
   const captions = {
     [SPIRAL_CENTER_ROW - 1]: useColor ? color.bold('w o r m h o l e') : 'w o r m h o l e',
     [SPIRAL_CENTER_ROW]: caption,
-    [SPIRAL_CENTER_ROW + 1]: useColor ? color.dim(proxyUrl()) : proxyUrl(),
   };
+
+  if (showUrl) {
+    captions[SPIRAL_CENTER_ROW + 1] = useColor ? color.dim(proxyUrl()) : proxyUrl();
+  }
 
   if (hint) {
     captions[SPIRAL_CENTER_ROW + 3] = useColor ? color.dim(hint) : hint;
@@ -416,16 +455,6 @@ const probeBase = (port) => {
   });
 };
 
-const readDevScript = (directory = '.') => {
-  try {
-    const packageJson = JSON.parse(fs.readFileSync(path.join(directory, 'package.json'), 'utf8'));
-
-    return packageJson.scripts?.dev ?? '';
-  } catch {
-    return '';
-  }
-};
-
 const runPassthrough = (fallback) => {
   const [command, ...args] = fallback;
   const child = spawn(command, args, { stdio: 'inherit' });
@@ -651,7 +680,7 @@ const runApp = async (fallback) => {
   }
 
   const name = appNameFor(process.cwd());
-  const isVite = devScript.startsWith('vite');
+  const isVite = isViteScript(devScript);
   const alreadyRunning = readRoutes().find((route) => {
     return route.name === name;
   });
@@ -737,6 +766,10 @@ const addCommand = () => {
 const formatUptime = (startedAt) => {
   const minutes = Math.floor((Date.now() - startedAt) / (60 * 1000));
 
+  if (minutes < 1) {
+    return '<1m';
+  }
+
   if (minutes < 60) {
     return `${minutes}m`;
   }
@@ -752,66 +785,125 @@ const routeUrl = (route) => {
   return proxyUrl(appPath(route.base));
 };
 
-const routeLines = (routes) => {
-  const width = Math.max(...routes.map((route) => {
-    return routeUrl(route).length;
+const showStatus = async () => {
+  const probe = await probeProxy();
+  const list = buildAppList({
+    apps: readApps(),
+    routes: readRoutes(),
+    startingNames: [],
+  });
+  const runningCount = list.filter((listed) => {
+    return listed.status === 'running';
+  }).length;
+
+  console.log(['', `  ${proxyStateLine({
+    probe,
+    runningCount,
+    total: list.length,
+  })}`, '', `  ${color.bold('stack')}`, ...stackRows({
+    list,
+    selectedIndex: -1,
+  }), ''].join('\n'));
+};
+
+const kindPill = (kind) => {
+  if (kind === 'service') {
+    return color.servicePill('service');
+  }
+
+  return `${color.appPill('app')}${' '.repeat(PILL_WIDTH - 'app'.length - 2)}`;
+};
+
+const describedFolders = new Map();
+
+const describe = (app) => {
+  if (!describedFolders.has(app.directory)) {
+    describedFolders.set(app.directory, describeFolder(app.directory));
+  }
+
+  return describedFolders.get(app.directory);
+};
+
+const whereFor = (app) => {
+  if (app.route) {
+    return isService(app.route) ? `:${app.route.port}` : appPath(app.route.base);
+  }
+
+  const found = describe(app);
+
+  if (found?.kind === 'service') {
+    return found.port ? `:${found.port}` : '';
+  }
+
+  return found?.base ? appPath(found.base) : '';
+};
+
+const kindFor = (app) => {
+  if (app.route) {
+    return isService(app.route) ? 'service' : 'app';
+  }
+
+  return describe(app)?.kind ?? 'app';
+};
+
+const stackRows = (params) => {
+  const { list, selectedIndex } = params;
+
+  if (list.length === 0) {
+    return [`  ${color.dim('nothing in the stack yet. Press')} ${color.chip(' a ')} ${color.dim('to add apps and services, or run pnpm dev in one')}`];
+  }
+
+  const nameWidth = Math.max(...list.map((app) => {
+    return app.name.length;
+  }));
+  const whereWidth = Math.max(...list.map((app) => {
+    return whereFor(app).length;
   }));
 
-  return routes.map((route) => {
-    const details = color.dim(`:${route.port}  up ${formatUptime(route.startedAt)}${isService(route) ? '  service' : ''}`);
+  return list.map((app, index) => {
+    const isSelected = index === selectedIndex;
+    const pointer = isSelected ? color.pink('▸') : ' ';
+    const number = index < MAX_NUMBERED_APPS ? String(index + 1) : ' ';
+    const painted = paintApp(app.name.padEnd(nameWidth), index);
+    const name = isSelected ? color.bold(painted) : painted;
+    const where = whereFor(app).padEnd(whereWidth);
+    const isLiveApp = app.status === 'running' && kindFor(app) === 'app';
+    const paintedWhere = isLiveApp ? color.blue(where) : color.dim(where);
+    const state = {
+      running: color.dim(`up ${formatUptime(app.route?.startedAt)}`),
+      starting: color.yellow('starting…'),
+      stopped: color.dim('stopped'),
+    }[app.status];
 
-    return `  ${color.green(routeUrl(route).padEnd(width))}  ${route.name.padEnd(ROUTE_NAME_WIDTH)} ${details}`;
+    return `  ${pointer} ${color.dim(number)} ${STATUS_MARKS[app.status]} ${name}  ${kindPill(kindFor(app))}  ${paintedWhere}  ${state}`;
   });
 };
 
-const showStatus = async () => {
-  const probe = await probeProxy();
+const proxyStateLine = (params) => {
+  const { probe, runningCount, total } = params;
+
+  const separator = `  ${color.faint('·')}  `;
+  const counts = runningCount > 0 ? `${color.green(String(runningCount))} of ${total} running` : color.dim('nothing running');
 
   if (probe.state === 'free') {
-    say(`proxy is not running ${color.dim('(starts with the first `pnpm dev`)')}`);
+    return `${color.dim('○ off')}  ${color.dim('starts with the first app')}${separator}${counts}`;
   }
 
   if (probe.state === 'other') {
-    explainPortTaken();
-  }
-
-  if (probe.state === 'proxy') {
-    const isCurrent = probe.version === codeVersion();
-    const versionNote = isCurrent ? '' : color.yellow(' (outdated, restarts on next `pnpm dev` or `wormhole restart`)');
-
-    say(`proxy running on ${proxyUrl()}${versionNote}`);
-  }
-
-  const routes = readRoutes();
-
-  if (routes.length === 0) {
-    say('no apps running');
-    return;
-  }
-
-  console.log(['', ...routeLines(routes), ''].join('\n'));
-};
-
-const proxyStateLine = (probe) => {
-  if (probe.state === 'free') {
-    return color.dim('proxy starts with the first `pnpm dev`');
-  }
-
-  if (probe.state === 'other') {
-    return color.yellow(`port ${PROXY_PORT} is taken by something that is not wormhole (see \`wormhole status\`)`);
+    return `${color.red(`✕ port ${PROXY_PORT} is used by another program`)}${separator}${color.dim('press')} ${color.chip(' p ')} ${color.dim('to pick another')}`;
   }
 
   if (probe.version !== codeVersion()) {
-    return color.yellow('proxy running an older version, restarts on the next `pnpm dev`');
+    return `${color.yellow('◐ live, older version')}  ${color.blue(proxyUrl())}${separator}${color.dim('press')} ${color.chip(' R ')} ${color.dim('to restart')}`;
   }
 
-  return color.green('proxy running');
+  return `${color.green('● live')}  ${color.blue(proxyUrl())}${separator}${counts}`;
 };
 
 const STATUS_MARKS = {
   running: color.green('●'),
   starting: color.yellow('◌'),
-  stopped: color.dim('○'),
+  stopped: color.faint('○'),
 };
 
 const HELP_LINES = [
@@ -821,6 +913,7 @@ const HELP_LINES = [
   ['r', 'restart the selected app'],
   ['o', 'open the selected app in the browser'],
   ['x  then  x', 'forget the selected app (it must be stopped)'],
+  ['a', 'find apps and services in a folder and pick some to add'],
   ['tab', 'logs for every app, or only the selected one'],
   ['l', 'show or hide logs'],
   ['R', 'restart the proxy'],
@@ -829,23 +922,296 @@ const HELP_LINES = [
   ['q', 'quit (apps keep running, `wormhole stop` stops them)'],
 ];
 
-const footerLines = (width) => {
+const footerLines = (params) => {
+  const { keys, width } = params;
+
   const lines = [];
   let current = '';
+  let currentWidth = 0;
 
-  for (const key of FOOTER_KEYS) {
-    const candidate = current ? `${current}${FOOTER_SEPARATOR}${key}` : `${FOOTER_INDENT}${key}`;
+  for (const [key, label] of keys) {
+    const painted = `${color.chip(` ${key} `)} ${color.dim(label)}`;
+    const plainWidth = key.length + label.length + 3;
+    const separatorWidth = current ? FOOTER_SEPARATOR.length : FOOTER_INDENT.length;
 
-    if (current && candidate.length > width) {
+    if (current && currentWidth + separatorWidth + plainWidth > width) {
       lines.push(current);
-      current = `${FOOTER_INDENT}${key}`;
+      current = `${FOOTER_INDENT}${painted}`;
+      currentWidth = FOOTER_INDENT.length + plainWidth;
       continue;
     }
 
-    current = candidate;
+    current = current ? `${current}${FOOTER_SEPARATOR}${painted}` : `${FOOTER_INDENT}${painted}`;
+    currentWidth += separatorWidth + plainWidth;
   }
 
   return [...lines, current];
+};
+
+const createScanPicker = (params) => {
+  const { roots, apps } = params;
+
+  const addedDirectories = new Set(apps.map((app) => {
+    return app.directory;
+  }));
+  const added = apps.map((app) => {
+    return describeFolder(app.directory);
+  }).filter(Boolean);
+  const choices = scanFolders(roots).filter((found) => {
+    return !addedDirectories.has(found.directory);
+  });
+  const picked = new Set();
+  let cursor = 0;
+
+  const chosen = () => {
+    return choices.filter((found) => {
+      return picked.has(found.directory);
+    });
+  };
+
+  const detailFor = (found) => {
+    if (found.kind === 'app') {
+      return found.base ? appPath(found.base) : 'base set in code';
+    }
+
+    return found.port ? `:${found.port}` : 'port found on start';
+  };
+
+  const rows = (height) => {
+    const nameWidth = Math.max(0, ...choices.map((found) => {
+      return found.name.length;
+    }));
+    const listHeight = Math.max(1, height - SCAN_HEADER_ROWS);
+    const first = Math.min(Math.max(0, cursor - Math.floor(listHeight / 2)), Math.max(0, choices.length - listHeight));
+    const where = roots.map((root) => {
+      return root.replace(os.homedir(), '~');
+    }).join(', ');
+    const header = [
+      `  ${color.dim('in')} ${where}  ${color.faint('·')}  ${color.green(String(picked.size))} ${color.dim(`picked, ${added.length} already added`)}`,
+      '',
+    ];
+    const others = [...added, ...chosen()];
+
+    const list = choices.slice(first, first + listHeight).map((found, offset) => {
+      const index = first + offset;
+      const pointer = index === cursor ? color.pink('▸') : ' ';
+      const box = picked.has(found.directory) ? color.green('[x]') : color.dim('[ ]');
+      const clash = clashFor({
+        found,
+        others,
+      });
+      const warning = clash ? `  ${color.yellow(`! ${clash}`)}` : '';
+
+      return `  ${pointer} ${box} ${found.name.padEnd(nameWidth)}  ${kindPill(found.kind)}  ${color.dim(detailFor(found))}${warning}`;
+    });
+
+    return [...header, ...list];
+  };
+
+  const handleKey = (key) => {
+    if (ESCAPE_KEYS.includes(key) || QUIT_KEYS.includes(key)) {
+      return 'cancel';
+    }
+
+    if (ENTER_KEYS.includes(key)) {
+      return 'add';
+    }
+
+    if (UP_KEYS.includes(key)) {
+      cursor = Math.max(0, cursor - 1);
+    }
+
+    if (DOWN_KEYS.includes(key)) {
+      cursor = Math.min(choices.length - 1, cursor + 1);
+    }
+
+    const current = choices[cursor];
+
+    if (PICK_KEYS.includes(key) && current) {
+      if (picked.has(current.directory)) {
+        picked.delete(current.directory);
+      } else {
+        picked.add(current.directory);
+      }
+    }
+
+    if (PICK_ALL_KEYS.includes(key)) {
+      const pickEverything = picked.size < choices.length;
+
+      picked.clear();
+
+      if (pickEverything) {
+        for (const found of choices) {
+          picked.add(found.directory);
+        }
+      }
+    }
+
+    return null;
+  };
+
+  const addChosen = () => {
+    const toAdd = chosen();
+
+    for (const found of toAdd) {
+      writeApp({
+        name: found.name,
+        directory: found.directory,
+      });
+    }
+
+    return toAdd;
+  };
+
+  return {
+    isEmpty: choices.length === 0,
+    rows,
+    handleKey,
+    addChosen,
+  };
+};
+
+const isFolder = (folder) => {
+  try {
+    return fs.statSync(folder).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
+const expandHome = (folder) => {
+  return path.resolve(folder.replace(/^~(?=$|\/)/, os.homedir()));
+};
+
+const shortenHome = (folder) => {
+  return folder.startsWith(os.homedir()) ? `~${folder.slice(os.homedir().length)}` : folder;
+};
+
+const guessScanFolder = (apps) => {
+  const saved = readScanFolder();
+
+  if (saved && isFolder(saved)) {
+    return saved;
+  }
+
+  const parentCounts = new Map();
+
+  for (const app of apps) {
+    const parent = path.dirname(app.directory);
+
+    parentCounts.set(parent, (parentCounts.get(parent) ?? 0) + 1);
+  }
+
+  const [busiestParent] = [...parentCounts].sort((first, second) => {
+    return second[1] - first[1];
+  })[0] ?? [];
+
+  if (busiestParent) {
+    return busiestParent;
+  }
+
+  const common = COMMON_CODE_FOLDERS.map((folder) => {
+    return path.join(os.homedir(), folder);
+  }).find(isFolder);
+
+  return common ?? process.cwd();
+};
+
+const completeFolder = (input) => {
+  const typed = expandHome(input);
+  const parent = input.endsWith('/') ? typed : path.dirname(typed);
+  const prefix = input.endsWith('/') ? '' : path.basename(typed);
+  let names = [];
+
+  try {
+    names = fs.readdirSync(parent, { withFileTypes: true }).filter((entry) => {
+      return entry.isDirectory() && entry.name.startsWith(prefix) && !entry.name.startsWith('.');
+    }).map((entry) => {
+      return entry.name;
+    });
+  } catch {
+    return input;
+  }
+
+  if (names.length === 0) {
+    return input;
+  }
+
+  let shared = names[0];
+
+  for (const name of names) {
+    while (!name.startsWith(shared)) {
+      shared = shared.slice(0, -1);
+    }
+  }
+
+  const completed = path.join(parent, shared);
+
+  return `${shortenHome(completed)}${names.length === 1 ? '/' : ''}`;
+};
+
+const scanCommand = () => {
+  const root = path.resolve(process.argv[3] ?? '.');
+  const picker = createScanPicker({
+    roots: [root],
+    apps: readApps(),
+  });
+
+  if (picker.isEmpty) {
+    say(`nothing new to add in ${root.replace(os.homedir(), '~')}`);
+    return;
+  }
+
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    console.log(picker.rows(Number.MAX_SAFE_INTEGER).slice(SCAN_HEADER_ROWS).join('\n'));
+    say('add one with wormhole add <folder>, or run wormhole scan in a terminal to pick');
+    return;
+  }
+
+  const render = () => {
+    const height = process.stdout.rows ?? LIVE_FALLBACK_ROWS;
+    const columns = process.stdout.columns ?? LIVE_FALLBACK_COLUMNS;
+    const footer = ['', ...footerLines({
+      keys: SCAN_FOOTER_KEYS,
+      width: columns - 1,
+    })];
+    const lines = ['', `  ${color.bold('add apps and services')}`, ...picker.rows(height - footer.length - 2), ...footer].map((line) => {
+      return fitToWidth(line, columns - 1);
+    });
+
+    process.stdout.write(`${CURSOR_HOME}${lines.join(`${CLEAR_LINE_END}\n`)}${CLEAR_LINE_END}${CLEAR_SCREEN_END}`);
+  };
+
+  const finish = (added) => {
+    process.stdout.write(`${CURSOR_SHOW}${ALT_SCREEN_OFF}`);
+
+    if (added.length > 0) {
+      say(`added ${added.map((found) => {
+        return color.bold(found.name);
+      }).join(', ')}. Start them from ${color.bold('wormhole')} with enter.`);
+    }
+
+    process.exit(0);
+  };
+
+  process.stdout.write(`${ALT_SCREEN_ON}${CURSOR_HIDE}`);
+  process.stdin.setRawMode(true);
+  process.stdin.resume();
+  process.stdout.on('resize', render);
+  process.stdin.on('data', (data) => {
+    const action = picker.handleKey(data.toString());
+
+    if (action === 'cancel') {
+      finish([]);
+    }
+
+    if (action === 'add') {
+      finish(picker.addChosen());
+    }
+
+    render();
+  });
+  render();
 };
 
 const liveCommand = async () => {
@@ -858,6 +1224,7 @@ const liveCommand = async () => {
   const liveCaptions = bannerCaptions({
     caption: TAGLINE,
     useColor: true,
+    showUrl: false,
   });
   let previousLines = [];
   let previousColumns = 0;
@@ -869,8 +1236,8 @@ const liveCommand = async () => {
   let lastActivityAt = Date.now();
   let idleTicks = 0;
   const cellParts = new Map();
-  const startedAt = performance.now();
-  let lastFrameAt = startedAt;
+  let lastFrameAt = performance.now();
+  let bannerSeconds = 0;
   let routes = readRoutes();
   let apps = readApps();
   let probe = await probeProxy();
@@ -881,6 +1248,8 @@ const liveCommand = async () => {
   let message = null;
   let pendingForget = null;
   let portInput = null;
+  let scanPicker = null;
+  let scanFolderInput = null;
   const starting = new Map();
   const logBuffer = [];
 
@@ -919,10 +1288,11 @@ const liveCommand = async () => {
     return list[selectedIndex];
   };
 
-  const flash = (text) => {
+  const flash = (text, tone = 'info') => {
     isDirty = true;
     message = {
       text,
+      tone,
       until: Date.now() + MESSAGE_MS,
     };
   };
@@ -940,13 +1310,13 @@ const liveCommand = async () => {
 
       if (isRunning) {
         starting.delete(name);
-        flash(`${name} is up`);
+        flash(`${name} is up`, 'ok');
         continue;
       }
 
       if (hasFailed) {
         starting.delete(name);
-        flash(`${name} did not start, check its logs`);
+        flash(`${name} did not start, check its logs`, 'warn');
       }
     }
 
@@ -966,7 +1336,7 @@ const liveCommand = async () => {
     stopAppProcess(app.route.pid);
     await waitForExit(app.route.pid);
     await refresh();
-    flash(`${app.name} stopped`);
+    flash(`${app.name} stopped`, 'ok');
   };
 
   const toggleApp = async (app) => {
@@ -992,17 +1362,17 @@ const liveCommand = async () => {
 
   const openApp = (app) => {
     if (app.status !== 'running') {
-      flash(`${app.name} isn't running`);
+      flash(`${app.name} isn't running`, 'warn');
       return;
     }
 
     openBrowser(routeUrl(app.route));
-    flash(`opened ${routeUrl(app.route)}`);
+    flash(`opened ${routeUrl(app.route)}`, 'ok');
   };
 
   const forgetApp = (app) => {
     if (app.status !== 'stopped') {
-      flash(`stop ${app.name} before forgetting it`);
+      flash(`stop ${app.name} before forgetting it`, 'warn');
       return;
     }
 
@@ -1013,14 +1383,14 @@ const liveCommand = async () => {
         name: app.name,
         until: Date.now() + FORGET_CONFIRM_MS,
       };
-      flash(`press x again to forget ${app.name}`);
+      flash(`press x again to forget ${app.name}`, 'warn');
       return;
     }
 
     pendingForget = null;
     removeApp(app.name);
     apps = readApps();
-    flash(`forgot ${app.name}. Running pnpm dev in its folder adds it back`);
+    flash(`forgot ${app.name}. Running pnpm dev in its folder adds it back`, 'ok');
   };
 
   const restartProxy = async () => {
@@ -1028,7 +1398,7 @@ const liveCommand = async () => {
     await stopProxy();
     await launchProxy();
     await refresh();
-    flash('proxy restarted');
+    flash('proxy restarted', 'ok');
   };
 
   const confirmPort = async () => {
@@ -1037,7 +1407,7 @@ const liveCommand = async () => {
     portInput = null;
 
     if (!isValidPort(port)) {
-      flash('that is not a port number, pick one from 1 to 65535');
+      flash('that is not a port number, pick one from 1 to 65535', 'warn');
       return;
     }
 
@@ -1048,7 +1418,7 @@ const liveCommand = async () => {
     flash(`moving the proxy to ${port}...`);
     await moveProxy(port);
     await refresh();
-    flash(`proxy moved to ${proxyUrl()}. Update any OAuth allowed URLs to match`);
+    flash(`proxy moved to ${proxyUrl()}. Update any OAuth allowed URLs to match`, 'ok');
   };
 
   const handlePortKey = async (key) => {
@@ -1073,50 +1443,48 @@ const liveCommand = async () => {
   };
 
   const appRows = (list) => {
-    if (list.length === 0) {
-      return [color.dim('  no apps yet. Run pnpm dev in an app or API, or wormhole add in its folder')];
-    }
-
-    const nameWidth = Math.max(...list.map((app) => {
-      return app.name.length;
-    }));
-
-    return list.map((app, index) => {
-      const isSelected = index === selectedIndex;
-      const pointer = isSelected ? color.bold('▸') : ' ';
-      const number = index < MAX_NUMBERED_APPS ? String(index + 1) : ' ';
-      const painted = paintApp(app.name.padEnd(nameWidth), index);
-      const name = isSelected ? color.bold(painted) : painted;
-      const details = app.route
-        ? `${routeUrl(app.route)}  ${color.dim(`:${app.route.port}  up ${formatUptime(app.route.startedAt)}${isService(app.route) ? '  service' : ''}`)}`
-        : color.dim(app.status);
-
-      return `  ${pointer} ${color.dim(number)} ${STATUS_MARKS[app.status]} ${name}  ${details}`;
+    return stackRows({
+      list,
+      selectedIndex,
     });
   };
 
+
+
   const statusLine = (hasMessage) => {
+    if (scanFolderInput !== null) {
+      return `  ${color.bold('folder')} ${scanFolderInput}${color.pink('_')}`;
+    }
+
     if (portInput !== null) {
-      return `  ${color.bold('new port:')} ${portInput}${color.dim('_  enter saves, esc cancels')}`;
+      return `  ${color.bold('new port')} ${portInput}${color.pink('_')}`;
     }
 
-    if (hasMessage) {
-      return `  ${color.yellow(message.text)}`;
+    if (!hasMessage) {
+      return '';
     }
 
-    return '';
+    if (message.tone === 'ok') {
+      return `  ${color.green('✓')} ${message.text}`;
+    }
+
+    if (message.tone === 'warn') {
+      return `  ${color.yellow(`! ${message.text}`)}`;
+    }
+
+    return `  ${color.dim(message.text)}`;
   };
 
   const logTitle = (app) => {
     if (!showLogs) {
-      return color.dim('  logs hidden, press l to show');
+      return `  ${color.bold('logs')} ${color.dim('hidden')}  ${color.faint('l: show')}`;
     }
 
     if (logMode === 'selected' && app) {
-      return `  ${color.dim('logs:')} ${color.bold(app.name)} ${color.dim('(tab for every app)')}`;
+      return `  ${color.bold('logs')} ${color.dim(app.name)}  ${color.faint('tab: every app')}`;
     }
 
-    return `  ${color.dim('logs:')} ${color.bold('every app')} ${color.dim('(tab for the selected app)')}`;
+    return `  ${color.bold('logs')} ${color.dim('every app')}  ${color.faint('tab: selected app')}`;
   };
 
   const logLines = (params) => {
@@ -1131,8 +1499,13 @@ const liveCommand = async () => {
       return [];
     }
 
+    const stackNames = new Set(list.map((listed) => {
+      return listed.name;
+    }));
     const visible = logBuffer.filter((entry) => {
-      return logMode === 'all' || entry.name === app?.name;
+      const isShown = logMode === 'all' || entry.name === app?.name;
+
+      return isShown && stackNames.has(entry.name);
     }).slice(-rowCount);
 
     const width = Math.max(0, ...visible.map((entry) => {
@@ -1154,6 +1527,22 @@ const liveCommand = async () => {
     });
   };
 
+  const bodyTitle = (app) => {
+    if (scanPicker) {
+      return `  ${color.bold('add apps and services')} ${color.dim('step 2 of 2: pick')}`;
+    }
+
+    if (scanFolderInput !== null) {
+      return `  ${color.bold('add apps and services')} ${color.dim('step 1 of 2: which folder holds your repos?')}`;
+    }
+
+    if (showHelp) {
+      return `  ${color.bold('keys')}`;
+    }
+
+    return logTitle(app);
+  };
+
   const helpRows = () => {
     return HELP_LINES.map(([keys, action]) => {
       return `  ${color.bold(keys.padEnd(14))} ${action}`;
@@ -1162,16 +1551,57 @@ const liveCommand = async () => {
 
   const nextBannerCells = () => {
     const now = performance.now();
-    const frameDelta = (now - lastFrameAt) / 1000;
+    const frameDelta = Math.min((now - lastFrameAt) / 1000, MAX_BANNER_STEP_SECONDS);
 
     lastFrameAt = now;
+    bannerSeconds += frameDelta;
 
     return galaxy.renderCells({
-      time: (now - startedAt) / 1000,
+      time: bannerSeconds,
       delta: frameDelta,
       captions: liveCaptions,
       gap: BANNER_GAP,
       colorMode: colorModeFor(true),
+    });
+  };
+
+  const footerKeys = () => {
+    if (scanPicker) {
+      return SCAN_FOOTER_KEYS;
+    }
+
+    if (scanFolderInput !== null) {
+      return FOLDER_FOOTER_KEYS;
+    }
+
+    if (portInput !== null) {
+      return PORT_FOOTER_KEYS;
+    }
+
+    return FOOTER_KEYS;
+  };
+
+  const bodyFor = (params) => {
+    const {
+      bodyRows,
+      app,
+      columns,
+      list,
+    } = params;
+
+    if (scanPicker) {
+      return scanPicker.rows(Math.max(0, bodyRows)).slice(0, Math.max(0, bodyRows));
+    }
+
+    if (showHelp) {
+      return helpRows().slice(0, Math.max(0, bodyRows));
+    }
+
+    return logLines({
+      rowCount: bodyRows,
+      app,
+      columns,
+      list,
     });
   };
 
@@ -1194,33 +1624,38 @@ const liveCommand = async () => {
         return `${BANNER_INDENT}${row.join('')}`;
       }),
     ];
-    const compactHeader = ['', `  ${color.bold('w o r m h o l e')}  ${color.dim(`${TAGLINE}  ·  ${proxyUrl()}`)}`];
+    const compactHeader = ['', `  ${color.bold('w o r m h o l e')}  ${color.dim(TAGLINE)}`];
     const details = [
       '',
-      `  ${proxyStateLine(probe)}`,
+      `  ${proxyStateLine({
+        probe,
+        runningCount: list.filter((listed) => {
+          return listed.status === 'running';
+        }).length,
+        total: list.length,
+      })}`,
       '',
+      `  ${color.bold('stack')}`,
       ...appRows(list),
       '',
       statusLine(hasMessage),
-      showHelp ? `  ${color.bold('keys')}` : logTitle(app),
-      '',
+      bodyTitle(app),
     ];
-    const footer = footerLines(columns - 1).map((line) => {
-      return color.dim(line);
-    });
+    const footer = ['', ...footerLines({
+      keys: footerKeys(),
+      width: columns - 1,
+    })];
     const fitsBanner = rows - banner.length - details.length - footer.length >= LIVE_MIN_LOG_ROWS;
     const top = [...(fitsBanner ? banner : compactHeader), ...details];
 
     bannerTopRow = fitsBanner ? LIVE_TOP_PADDING_ROWS + 1 : -1;
     const bodyRows = rows - top.length - footer.length;
-    const body = showHelp
-      ? helpRows().slice(0, Math.max(0, bodyRows))
-      : logLines({
-        rowCount: bodyRows,
-        app,
-        columns,
-        list,
-      });
+    const body = bodyFor({
+      bodyRows,
+      app,
+      columns,
+      list,
+    });
     const padding = Array(Math.max(0, bodyRows - body.length)).fill('');
     const lines = [...top, ...body, ...padding, ...footer].slice(-rows).map((line) => {
       return fitToWidth(line, columns - 1);
@@ -1332,8 +1767,96 @@ const liveCommand = async () => {
     selectedIndex = (selectedIndex + step + count) % count;
   };
 
+  const openScan = () => {
+    scanFolderInput = shortenHome(guessScanFolder(apps));
+  };
+
+  const runScan = () => {
+    const folder = expandHome(scanFolderInput.trim() || '.');
+
+    if (!isFolder(folder)) {
+      flash(`${shortenHome(folder)} is not a folder`, 'warn');
+      return;
+    }
+
+    const picker = createScanPicker({
+      roots: [folder],
+      apps,
+    });
+
+    scanFolderInput = null;
+    saveScanFolder(folder);
+
+    if (picker.isEmpty) {
+      flash(`nothing new in ${shortenHome(folder)}. Press a to try another folder`, 'warn');
+      return;
+    }
+
+    scanPicker = picker;
+  };
+
+  const handleScanFolderKey = (key) => {
+    if (ESCAPE_KEYS.includes(key)) {
+      scanFolderInput = null;
+      return;
+    }
+
+    if (ENTER_KEYS.includes(key)) {
+      runScan();
+      return;
+    }
+
+    if (TAB_KEYS.includes(key)) {
+      scanFolderInput = completeFolder(scanFolderInput);
+      return;
+    }
+
+    if (BACKSPACE_KEYS.includes(key)) {
+      scanFolderInput = scanFolderInput.slice(0, -1);
+      return;
+    }
+
+    const isTyped = !key.startsWith('\x1b') && !/[\x00-\x1f\x7f]/.test(key);
+
+    if (isTyped) {
+      scanFolderInput += key;
+    }
+  };
+
+  const handleScanKey = (key) => {
+    const action = scanPicker.handleKey(key);
+
+    if (action === 'cancel') {
+      scanPicker = null;
+    }
+
+    if (action === 'add') {
+      const added = scanPicker.addChosen();
+
+      scanPicker = null;
+      apps = readApps();
+
+      if (added.length > 0) {
+        selectedIndex = Math.max(0, appList().findIndex((listed) => {
+          return listed.name === added[0].name;
+        }));
+        flash(`added ${added.length}. Press enter to start ${added[0].name}`, 'ok');
+      }
+    }
+  };
+
   const handleKey = async (key) => {
     const app = selectedApp();
+
+    if (scanPicker) {
+      handleScanKey(key);
+      return;
+    }
+
+    if (scanFolderInput !== null) {
+      handleScanFolderKey(key);
+      return;
+    }
 
     if (portInput !== null) {
       await handlePortKey(key);
@@ -1342,7 +1865,7 @@ const liveCommand = async () => {
 
     if (PORT_KEYS.includes(key)) {
       if (PORT_FROM_ENVIRONMENT) {
-        flash(portLockedMessage());
+        flash(portLockedMessage(), 'warn');
         return;
       }
 
@@ -1352,6 +1875,11 @@ const liveCommand = async () => {
 
     if (QUIT_KEYS.includes(key)) {
       quit();
+      return;
+    }
+
+    if (SCAN_KEYS.includes(key)) {
+      openScan();
       return;
     }
 
@@ -1756,6 +2284,13 @@ const COMMANDS = [
     summary: 'Register an app or service so the control center can start it',
     details: 'The folder defaults to the current one. It needs a dev script in package.json. Vite apps get a path on the proxy, anything else runs as a service on its own port. Running pnpm dev in the folder registers it too.',
     run: addCommand,
+  },
+  {
+    name: 'scan',
+    usage: 'scan [folder]',
+    summary: 'Find apps and services in a folder and pick which to add',
+    details: 'Looks at the folder and every folder one level inside it for a dev script in package.json. Shows each Vite base and service port, flags clashes with apps already added, and starts nothing. The folder defaults to the current one. Press a in the control center for the same thing with a folder prompt.',
+    run: scanCommand,
   },
   {
     name: 'forget',

@@ -45,6 +45,22 @@ Any repo whose `dev` script doesn't start with `vite` (an API, a gateway, a work
   1 ● api            http://localhost:8080/  :8080  up 3m  service
 ```
 
+## Scan for apps
+
+`a` in the control center and `wormhole scan [folder]` both look at a folder and every folder one level inside it for a `dev` script in `package.json`. It lists what it finds without starting anything:
+
+```
+  ▸ [x] admin          app      /admin/
+    [ ] billing-api    service  :5154  ! same port as orders-api
+    [x] orders-api     service  :5154
+```
+
+| Column | Meaning |
+| --- | --- |
+| `app` | A Vite app, shown with its `base` from the Vite config |
+| `service` | Anything else, shown with `PORT` or `API_PORT` from `.env` |
+| `!` | Clashes with an app already added or picked: same base or same port |
+
 ## Set up each app
 
 Give each app its own Vite `base`, for example `base: '/admin/'` in `vite.config.ts`. One app can keep the default `/`.
@@ -53,8 +69,8 @@ Give each app its own Vite `base`, for example `base: '/admin/'` in `vite.config
 
 **From the control center:**
 
-1. Run `wormhole add` in each app's folder, once.
-2. Run `wormhole`.
+1. Run `wormhole`.
+2. Press `a`. Confirm the folder that holds the repos (`tab` completes a path), then pick apps and services with `space` and press `enter` to add them. Nothing starts yet. The folder is remembered for next time.
 3. Pick an app with `↑` `↓` and press `enter` to start it. Press `o` to open it in the browser.
 
 **From a terminal tab:** run `pnpm dev` in the app's folder, as usual. Open the URL on the green **wormhole ready** line. `npm run dev` and `yarn dev` work too.
@@ -66,12 +82,23 @@ Ignore the `Local:` URL Vite prints. It skips wormhole, so login won't work ther
 ## Control center
 
 ```
-▸ 1 ● admin    http://localhost:3000/admin/  :52066  up 4m
-  2 ◌ docs     starting
-  3 ○ landing  stopped
+● live  http://localhost:3000/  ·  2 of 4 running
+
+stack
+▸ 1 ● admin       app       /admin/   up 4m
+  2 ◌ docs        app       /docs/    starting…
+  3 ● orders-api  service   :5154     up 2m
+  4 ○ landing     app       /         stopped
 ```
 
 `●` running, `◌` starting, `○` stopped. Each app's log lines use the same color as its name.
+
+| Status line | Meaning |
+| --- | --- |
+| `● live` | The proxy is up at the URL shown |
+| `○ off` | The proxy starts with the first app |
+| `◐ live, older version` | wormhole was updated. Press `R` to restart the proxy |
+| `✕ port 3000 is used by another program` | Press `p` to pick another port |
 
 | Key | Action |
 | --- | --- |
@@ -81,6 +108,7 @@ Ignore the `Local:` URL Vite prints. It skips wormhole, so login won't work ther
 | `r` | Restart the app |
 | `o` | Open the app in the browser |
 | `x` then `x` | Forget the app (stop it first) |
+| `a` | Find apps and services in a folder and pick some to add |
 | `tab` | Logs for every app, or only the selected one |
 | `l` | Show or hide logs |
 | `R` | Restart the proxy |
@@ -93,7 +121,8 @@ Ignore the `Local:` URL Vite prints. It skips wormhole, so login won't work ther
 | Command | Action |
 | --- | --- |
 | `wormhole` | Open the control center |
-| `wormhole add [folder]` | Register an app or service |
+| `wormhole scan [folder]` | Find apps and services in a folder and pick which to add |
+| `wormhole add [folder]` | Register one app or service |
 | `wormhole forget <app>` | Unregister an app |
 | `wormhole port [number]` | Show or change the proxy port |
 | `wormhole status` | List running apps and their URLs |
