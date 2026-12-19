@@ -46,6 +46,8 @@ Skip the `Local:` URL Vite prints. It bypasses wormhole, so login breaks there.
 | `a` | Scan a folder for apps and services |
 | `x` then `x` | Forget the app |
 | `tab` / `l` | Logs for every app or the selected one / hide logs |
+| `←` `→` | Scroll logs one line (hold `shift` for half a screen), `g` back to live |
+| `c` | Clear the logs pane |
 | `p` / `R` | Change the proxy port / restart the proxy |
 | `?` | Show every key |
 | `q` | Quit (apps keep running) |
@@ -57,7 +59,7 @@ Skip the `Local:` URL Vite prints. It bypasses wormhole, so login breaks there.
 | `wormhole` | Open the control center |
 | `wormhole scan [folder]` | Find apps and services and pick which to add |
 | `wormhole status` | List running apps and their URLs |
-| `wormhole stop` | Stop every app and the proxy |
+| `wormhole stop [app]` | Stop one app, or every app and the proxy |
 | `wormhole port [number]` | Show or change the proxy port (default 3000) |
 | `WORMHOLE=0 pnpm dev` | Run one app without wormhole |
 

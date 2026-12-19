@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { appNameFor, appPath, buildAppList } from '../lib/state.mjs';
+import { appNameFor, appPath, buildAppList, uniqueAppName } from '../lib/state.mjs';
 
 test('names an app after its folder', () => {
   assert.equal(appNameFor('/home/dev/code/admin'), 'admin');
@@ -71,4 +71,24 @@ test('marks an app as starting until its route appears', () => {
 test('app URLs end with a slash so Vite serves them', () => {
   assert.equal(appPath('/admin'), '/admin/');
   assert.equal(appPath('/'), '/');
+});
+
+test('gives a second folder with the same name its parent as a prefix', () => {
+  const apps = [{
+    name: 'web',
+    directory: '/code/shop/apps/web',
+  }];
+
+  assert.equal(uniqueAppName({
+    directory: '/code/shop/apps/web',
+    apps,
+  }), 'web');
+  assert.equal(uniqueAppName({
+    directory: '/code/billing/web',
+    apps,
+  }), 'billing-web');
+  assert.equal(uniqueAppName({
+    directory: '/code/docs',
+    apps,
+  }), 'docs');
 });

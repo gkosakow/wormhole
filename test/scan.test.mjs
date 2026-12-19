@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { clashFor, scanFolders } from '../lib/scan.mjs';
+import { clashFor, isViteScript, scanFolders } from '../lib/scan.mjs';
 
 const makeRepo = (params) => {
   const {
@@ -82,4 +82,17 @@ test('flags a service on the same port as one already picked', () => {
     found: billing,
     others: [],
   }), null);
+});
+
+test('detects vite by the command that runs last, past env prefixes', () => {
+  const vite = ['vite', 'cross-env X=1 vite', 'NODE_OPTIONS=--inspect vite', 'dotenv -e .env.local -- vite', 'pnpm codegen && vite', './node_modules/.bin/vite --host'];
+  const services = ['vite-node server.ts', 'vitest', 'vite && tsc -w', 'next dev'];
+
+  for (const script of vite) {
+    assert.equal(isViteScript(script), true, script);
+  }
+
+  for (const script of services) {
+    assert.equal(isViteScript(script), false, script);
+  }
 });
