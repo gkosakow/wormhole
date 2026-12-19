@@ -8,7 +8,7 @@ const FRAME_SECONDS = 1 / 60;
 
 const CAPTIONS = {
   [SPIRAL_CENTER_ROW - 1]: '\x1b[1mw o r m h o l e\x1b[22m',
-  [SPIRAL_CENTER_ROW]: 'every app, one origin',
+  [SPIRAL_CENTER_ROW]: 'your whole stack, folded into one',
 };
 
 const renderFrames = (params) => {
@@ -50,7 +50,7 @@ test('keeps every line of every frame the same width so captions never shift', (
 test('keeps captions readable with a blank cell on each side', () => {
   const lines = renderFrames({ count: 1, colorMode: 'none' }).at(-1);
 
-  assert.match(lines[SPIRAL_CENTER_ROW], / every app, one origin /);
+  assert.match(lines[SPIRAL_CENTER_ROW], / your whole stack, folded into one /);
 });
 
 test('draws the galaxy in braille dots', () => {

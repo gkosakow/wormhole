@@ -70,7 +70,7 @@ const color = {
 };
 
 const BANNER_GAP = 4;
-const TAGLINE = 'every app, one origin';
+const TAGLINE = 'your whole stack, folded into one';
 const CONTROL_CENTER_HINT = 'run `wormhole` for the control center';
 const LIVE_FPS = 30;
 const IDLE_AFTER_MS = 60 * 1000;
