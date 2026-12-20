@@ -32,7 +32,7 @@ exec zsh
 2. Select one and press `enter` to start it, `o` to open it.
 3. For Vite apps sharing the port, give each its own `base` in `vite.config.ts`, like `base: '/admin/'`. One app can keep `/`. When a second app wants a path that's taken, it runs on its own port instead (`app  :5173` in the stack).
 
-Running `pnpm dev` in an app's folder works too, and the app shows up in the control center. Apps keep running after the control center closes. `wormhole stop` stops everything.
+Running `pnpm dev` in an app's folder works too, and the app shows up in the control center. Apps keep running after the control center closes. `wormhole stop` stops everything. When an app crashes, a desktop notification shows its error line, and the stack marks it `✕ crashed` until its next start.
 
 Skip the `Local:` URL Vite prints. It bypasses wormhole, so login breaks there.
 
@@ -65,6 +65,7 @@ Skip the `Local:` URL Vite prints. It bypasses wormhole, so login breaks there.
 | `wormhole logs <app> --lines 50` | Print an app's recent log and exit |
 | `wormhole stop [app]` | Stop one app, or every app and the proxy |
 | `wormhole port [number]` | Show or change the proxy port (default 3000) |
+| `wormhole doctor` | Check the setup and every app for common problems |
 | `WORMHOLE=0 pnpm dev` | Run one app without wormhole |
 
 `wormhole --help` lists the rest.

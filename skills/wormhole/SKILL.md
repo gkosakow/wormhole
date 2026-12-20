@@ -19,7 +19,8 @@ wormhole runs the user's local apps and services. Vite apps share one port (defa
 
 | Command | Does | Exit code |
 | --- | --- | --- |
-| `wormhole status --json` | Lists every app: name, kind (`app` or `service`), status, url, port, pid, folder. Also the proxy state | 0 |
+| `wormhole status --json` | Lists every app: name, kind (`app` or `service`), status (`running`, `starting`, `stopped` or `crashed`), error (the crash line), url, port, pid, folder. Also the proxy state | 0 |
+| `wormhole doctor` | Checks the setup and every app: shell hook, proxy port, folders, node_modules, last crash, clashing paths or ports. Each problem comes with its fix | 0, or 1 when something is broken |
 | `wormhole start <app>` | Starts the app in the background, waits until it's up, prints its URL | 0 when up or already running. 1 with the end of its log when it fails |
 | `wormhole restart <app>` | Stops and starts the app, waits until it's up | Same as start |
 | `wormhole stop <app>` | Stops one app | 0, or 1 if it isn't running |
@@ -32,7 +33,7 @@ App names come from `wormhole status --json`. They're usually the folder name.
 
 1. `wormhole status --json` to see what exists and what's already running.
 2. `wormhole start <app>` if it isn't running. Use the printed URL.
-3. After a failure or a strange response, `wormhole logs <app> --lines 80`.
+3. After a failure or a strange response, `wormhole logs <app> --lines 80`. When it isn't clear why, `wormhole doctor`.
 4. After changing config or env files, `wormhole restart <app>`.
 
 An app missing from the list needs `wormhole add <folder>` first.

@@ -25,6 +25,7 @@ import {
   appPath,
   buildAppList,
   claimRoute,
+  clearCrash,
   codeVersion,
   isAlive,
   isPending,
@@ -32,6 +33,7 @@ import {
   isValidPort,
   readAppRoutes,
   readApps,
+  readCrash,
   readRoutes,
   readScanFolder,
   removeApp,
@@ -40,6 +42,7 @@ import {
   saveScanFolder,
   uniqueAppName,
   writeApp,
+  writeCrash,
   writeRoute,
 } from '../lib/state.mjs';
 
@@ -49,6 +52,12 @@ const PROXY_WAIT_ATTEMPTS = 30;
 const APP_WAIT_ATTEMPTS = 300;
 const LOG_TAIL_LINES = 50;
 const FAILURE_LOG_LINES = 20;
+const MINIMUM_NODE_MAJOR = 20;
+const SIGNAL_EXIT_CODE = 128;
+const CRASH_SEARCH_LINES = 40;
+const CRASH_LINE_LENGTH = 120;
+const CRASH_ROW_LENGTH = 60;
+const ERROR_PATTERN = /error|failed|exception|cannot|not found|EADDRINUSE|ERR!/i;
 const WATCH_BACKLOG_LINES = 10;
 const APP_LOG_MAX_BYTES = 10 * 1024 * 1024;
 const HOOK_START = '# >>> wormhole >>>';
@@ -756,20 +765,81 @@ const runWithLog = (params) => {
     }
   };
 
-  process.on('SIGINT', () => {});
-  process.on('SIGTERM', forwardSignal);
-  process.on('SIGHUP', forwardSignal);
+  let isStopping = false;
+
+  const stop = (signal) => {
+    isStopping = true;
+    forwardSignal(signal);
+  };
+
+  process.on('SIGINT', () => {
+    isStopping = true;
+  });
+  process.on('SIGTERM', stop);
+  process.on('SIGHUP', stop);
+
+  const finish = (code) => {
+    const isCrash = !isStopping && code > 0 && code < SIGNAL_EXIT_CODE;
+
+    if (isCrash) {
+      reportCrash(name);
+    }
+
+    process.exit(code ?? 0);
+  };
 
   child.on('close', (code) => {
     removeRoute(name);
 
     if (!log) {
-      process.exit(code ?? 0);
+      finish(code);
+      return;
     }
 
     log.end(() => {
-      process.exit(code ?? 0);
+      finish(code);
     });
+  });
+};
+
+const crashLine = (name) => {
+  const lines = lastLogLines({
+    name,
+    count: CRASH_SEARCH_LINES,
+  }).split('\n').map((line) => {
+    return line.trim();
+  }).filter(Boolean);
+  const errorLine = lines.findLast((line) => {
+    return ERROR_PATTERN.test(line);
+  });
+
+  return (errorLine ?? lines.at(-1) ?? 'exited with an error').slice(0, CRASH_LINE_LENGTH);
+};
+
+const notify = (params) => {
+  const { title, message } = params;
+
+  const commands = {
+    darwin: ['osascript', ['-e', 'on run argv', '-e', 'display notification (item 2 of argv) with title (item 1 of argv)', '-e', 'end run', title, message]],
+    linux: ['notify-send', [title, message]],
+  };
+  const command = commands[process.platform];
+
+  if (command) {
+    runQuietly(...command);
+  }
+};
+
+const reportCrash = (name) => {
+  const line = crashLine(name);
+
+  writeCrash({
+    name,
+    line,
+  });
+  notify({
+    title: `wormhole: ${name} crashed`,
+    message: line,
   });
 };
 
@@ -832,6 +902,7 @@ const runApp = async (fallback) => {
     name,
     directory: process.cwd(),
   });
+  clearCrash(name);
 
   if (holder) {
     console.log(color.yellow(`\n  ${expectedBase} is taken by ${holder.name}, so ${name} runs on its own port\n`));
@@ -969,7 +1040,8 @@ const statusJson = (params) => {
       return {
         name: app.name,
         kind: kindFor(app),
-        status: app.status,
+        status: app.crash ? 'crashed' : app.status,
+        error: app.crash,
         url: isLive ? routeUrl(app.route) : null,
         port: app.route?.port || null,
         pid: app.route?.pid ?? null,
@@ -1176,14 +1248,16 @@ const stackRows = (params) => {
     const paddedName = app.name.padEnd(nameWidth);
     const isStopped = app.status === 'stopped';
     const name = isSelected ? color.bold(paddedName) : paddedName;
-    const mark = isStopped ? color.faint(STATUS_MARKS.stopped) : paintApp(STATUS_MARKS[app.status], index);
+    const isCrashed = isStopped && Boolean(app.crash);
+    const stoppedMark = isCrashed ? color.red(STATUS_MARKS.crashed) : color.faint(STATUS_MARKS.stopped);
+    const mark = isStopped ? stoppedMark : paintApp(STATUS_MARKS[app.status], index);
     const where = whereFor(app).padEnd(whereWidth);
     const isLiveApp = app.status === 'running' && kindFor(app) === 'app';
     const paintedWhere = isLiveApp ? color.blue(where) : color.dim(where);
     const state = {
       running: color.dim(`up ${formatUptime(app.route?.startedAt)}`),
       starting: color.yellow('starting…'),
-      stopped: color.dim('stopped'),
+      stopped: isCrashed ? color.red(`crashed: ${app.crash.slice(0, CRASH_ROW_LENGTH)}`) : color.dim('stopped'),
     }[app.status];
 
     return `  ${pointer} ${color.dim(number)} ${mark} ${isStopped ? color.dim(name) : name}  ${kindPill(kindFor(app))}  ${paintedWhere}  ${state}`;
@@ -1219,6 +1293,7 @@ const STATUS_MARKS = {
   running: '●',
   starting: '◌',
   stopped: '○',
+  crashed: '✕',
 };
 
 const HELP_LINES = [
@@ -3251,6 +3326,179 @@ const unlinkFromPath = () => {
   }
 };
 
+const hasNodeModules = (directory) => {
+  let current = directory;
+
+  while (true) {
+    if (fs.existsSync(path.join(current, 'node_modules'))) {
+      return true;
+    }
+
+    const parent = path.dirname(current);
+
+    if (parent === current) {
+      return false;
+    }
+
+    current = parent;
+  }
+};
+
+const appChecks = (apps) => {
+  const found = apps.flatMap((app) => {
+    if (!fs.existsSync(app.directory)) {
+      return [];
+    }
+
+    const described = describeFolder(app.directory);
+
+    return described ? [{
+      ...described,
+      name: app.name,
+    }] : [];
+  });
+
+  return apps.map((app) => {
+    const label = `${app.name}  ${color.dim(app.directory.replace(os.homedir(), '~'))}`;
+    const described = found.find((candidate) => {
+      return candidate.name === app.name;
+    });
+    const crash = readCrash(app.name);
+
+    if (!fs.existsSync(app.directory)) {
+      return {
+        level: 'fail',
+        text: label,
+        fix: `folder is gone. Run wormhole forget ${app.name}`,
+      };
+    }
+
+    if (!described) {
+      return {
+        level: 'fail',
+        text: label,
+        fix: 'no dev script in package.json',
+      };
+    }
+
+    if (crash) {
+      return {
+        level: 'fail',
+        text: label,
+        fix: `crashed last run: ${crash}. See wormhole logs ${app.name}`,
+      };
+    }
+
+    if (!hasNodeModules(app.directory)) {
+      return {
+        level: 'warn',
+        text: label,
+        fix: 'no node_modules. Run your package manager install',
+      };
+    }
+
+    const clash = clashFor({
+      found: described,
+      others: found,
+    });
+
+    if (clash) {
+      return {
+        level: 'warn',
+        text: label,
+        fix: described.kind === 'app' ? `${clash}. The second one to start runs on its own port` : `${clash}. Only one can run at a time`,
+      };
+    }
+
+    return {
+      level: 'ok',
+      text: label,
+    };
+  });
+};
+
+const DOCTOR_MARKS = {
+  ok: color.green('✓'),
+  warn: color.yellow('!'),
+  fail: color.red('✕'),
+};
+
+const doctorCommand = async () => {
+  const probe = await probeProxy();
+  const rcFile = shellRcFile();
+  const rcText = fs.existsSync(rcFile) ? fs.readFileSync(rcFile, 'utf8') : '';
+  const shownRcFile = rcFile.replace(os.homedir(), '~');
+  const nodeMajor = Number(process.versions.node.split('.')[0]);
+  const loadedStamp = process.env.WORMHOLE_HOOK;
+  const proxyChecks = {
+    free: {
+      level: 'ok',
+      text: `proxy off. It starts with the next app on port ${PROXY_PORT}`,
+    },
+    other: {
+      level: 'fail',
+      text: `port ${PROXY_PORT} is used by another program`,
+      fix: 'run wormhole port <number> to pick another',
+    },
+    proxy: probe.version === codeVersion() ? {
+      level: 'ok',
+      text: `proxy live at ${shownProxyUrl()}`,
+    } : {
+      level: 'warn',
+      text: `proxy at ${shownProxyUrl()} runs older code`,
+      fix: 'run wormhole restart, or press u in the control center',
+    },
+  };
+  const checks = [
+    {
+      level: nodeMajor >= MINIMUM_NODE_MAJOR ? 'ok' : 'fail',
+      text: `node ${process.versions.node}`,
+      fix: `wormhole needs node ${MINIMUM_NODE_MAJOR} or newer`,
+    },
+    {
+      level: rcText.includes(shellHook()) ? 'ok' : 'warn',
+      text: `shell hook in ${shownRcFile}`,
+      fix: rcText.includes(HOOK_START) ? 'outdated. Run wormhole install' : 'missing, so pnpm dev runs without wormhole. Run wormhole install',
+    },
+    {
+      level: !loadedStamp || loadedStamp === hookStamp() ? 'ok' : 'warn',
+      text: 'shell hook loaded in this terminal',
+      fix: `outdated. Run exec ${shellName()} or open a new tab`,
+    },
+    proxyChecks[probe.state],
+  ];
+
+  if (fs.existsSync(CLAUDE_DIRECTORY)) {
+    checks.push({
+      level: isOurSkillLink() ? 'ok' : 'warn',
+      text: 'agent skill',
+      fix: 'not linked. Run wormhole install',
+    });
+  }
+
+  const appResults = appChecks(readApps());
+  const print = (check) => {
+    const fix = check.level === 'ok' || !check.fix ? '' : `  ${color.dim(check.fix)}`;
+
+    console.log(`  ${DOCTOR_MARKS[check.level]} ${check.text}${fix}`);
+  };
+
+  console.log('');
+  checks.forEach(print);
+
+  if (appResults.length > 0) {
+    console.log(`\n  ${color.bold('stack')}`);
+    appResults.forEach(print);
+  }
+
+  const failures = [...checks, ...appResults].filter((check) => {
+    return check.level === 'fail';
+  });
+
+  console.log('');
+  process.exitCode = failures.length > 0 ? 1 : 0;
+};
+
 const COMMANDS = [
   {
     name: '',
@@ -3307,6 +3555,13 @@ const COMMANDS = [
     summary: 'Stop one app, or every app and the proxy',
     details: 'With no app, apps started in terminal tabs stop too, and so does the proxy.',
     run: stopCommand,
+  },
+  {
+    name: 'doctor',
+    usage: 'doctor',
+    summary: 'Check the setup and every app for common problems',
+    details: 'Checks node, the shell hook, the proxy port, the agent skill, and for each app its folder, dev script, node_modules, last crash and clashing paths or ports. Exits 1 when something is broken.',
+    run: doctorCommand,
   },
   {
     name: 'restart',
