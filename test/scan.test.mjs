@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { clashFor, isViteScript, scanFolders } from '../lib/scan.mjs';
+import { clashFor, devScriptName, isViteScript, readDevScript, scanFolders } from '../lib/scan.mjs';
 
 const makeRepo = (params) => {
   const {
@@ -95,4 +95,30 @@ test('detects vite by the command that runs last, past env prefixes', () => {
   for (const script of services) {
     assert.equal(isViteScript(script), false, script);
   }
+});
+
+test('start counts as the dev script only when there is no dev script', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'wormhole-start-'));
+
+  fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({
+    scripts: {
+      start: 'node app.js',
+    },
+  }));
+  assert.equal(devScriptName(directory), 'start');
+  assert.equal(readDevScript(directory), 'node app.js');
+
+  fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({
+    scripts: {
+      dev: 'vite',
+      start: 'node server.js',
+    },
+  }));
+  assert.equal(devScriptName(directory), 'dev');
+  assert.equal(readDevScript(directory), 'vite');
+
+  fs.rmSync(directory, {
+    recursive: true,
+    force: true,
+  });
 });

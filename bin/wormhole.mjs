@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { STATUS_PATH, VERSION_HEADER, startProxy } from '../lib/proxy.mjs';
-import { clashFor, describeFolder, isViteScript, readDevScript, readScript, readViteBase, scanFolders } from '../lib/scan.mjs';
+import { clashFor, describeFolder, devScriptName, isViteScript, readDevScript, readScript, readViteBase, scanFolders } from '../lib/scan.mjs';
 import { SPIRAL_CENTER_ROW, createBanner } from '../lib/spiral.mjs';
 import { appRgb, createLogReader, fitToWidth, followAppLogs, padToWidth, paintApp, prefixFor } from '../lib/watch.mjs';
 import {
@@ -816,30 +816,10 @@ const crashLine = (name) => {
   return (errorLine ?? lines.at(-1) ?? 'exited with an error').slice(0, CRASH_LINE_LENGTH);
 };
 
-const notify = (params) => {
-  const { title, message } = params;
-
-  const commands = {
-    darwin: ['osascript', ['-e', 'on run argv', '-e', 'display notification (item 2 of argv) with title (item 1 of argv)', '-e', 'end run', title, message]],
-    linux: ['notify-send', [title, message]],
-  };
-  const command = commands[process.platform];
-
-  if (command) {
-    runQuietly(...command);
-  }
-};
-
 const reportCrash = (name) => {
-  const line = crashLine(name);
-
   writeCrash({
     name,
-    line,
-  });
-  notify({
-    title: `wormhole: ${name} crashed`,
-    message: line,
+    line: crashLine(name),
   });
 };
 
@@ -851,18 +831,26 @@ const pathHolder = (params) => {
   });
 };
 
+const requestedScript = (fallback) => {
+  const [, ...args] = fallback;
+
+  return args[0] === 'run' ? args[1] : args[0];
+};
+
 const runApp = async (fallback) => {
+  const scriptName = devScriptName();
   const devScript = readDevScript();
+  const isOtherScript = fallback.length > 0 && requestedScript(fallback) !== scriptName;
 
   warnIfHookOutdated();
 
-  if (!devScript) {
+  if (!devScript || isOtherScript) {
     if (fallback.length > 0) {
       runPassthrough(fallback);
       return;
     }
 
-    fail('no dev script in ./package.json');
+    fail('no dev or start script in ./package.json');
   }
 
   const name = uniqueAppName({
@@ -877,7 +865,7 @@ const runApp = async (fallback) => {
   const isVite = isViteScript(devScript) && !holder;
   const extras = extraDevArgs(fallback);
   const scriptWithArgs = extras ? `${devScript} ${extras}` : devScript;
-  const predev = readScript('predev');
+  const predev = readScript(`pre${scriptName}`);
   const devCommand = predev ? `${predev} && ${scriptWithArgs}` : scriptWithArgs;
 
   readRoutes();
@@ -981,7 +969,7 @@ const addCommand = () => {
   const devScript = readDevScript(directory);
 
   if (!devScript) {
-    fail(`${directory} has no dev script in package.json`);
+    fail(`${directory} has no dev or start script in package.json`);
   }
 
   const name = uniqueAppName({
@@ -3064,7 +3052,7 @@ const hookBody = (stamp) => {
     '  local tool=$1',
     '  shift',
     '',
-    '  if [[ "${WORMHOLE:-1}" != "0" && ( ( "$1" == "run" && "$2" == "dev" ) || ( "$tool" != "npm" && "$1" == "dev" ) ) ]]; then',
+    '  if [[ "${WORMHOLE:-1}" != "0" && ( ( "$1" == "run" && ( "$2" == "dev" || "$2" == "start" ) ) || ( "$tool" != "npm" && "$1" == "dev" ) || "$1" == "start" ) ]]; then',
     `    WORMHOLE_HOOK=${stamp} wormhole run "$tool" "$@"`,
     '    return',
     '  fi',
@@ -3377,7 +3365,7 @@ const appChecks = (apps) => {
       return {
         level: 'fail',
         text: label,
-        fix: 'no dev script in package.json',
+        fix: 'no dev or start script in package.json',
       };
     }
 
@@ -3511,14 +3499,14 @@ const COMMANDS = [
     name: 'add',
     usage: 'add [folder]',
     summary: 'Register an app or service so the control center can start it',
-    details: 'The folder defaults to the current one. It needs a dev script in package.json. Vite apps get a path on the proxy, anything else runs as a service on its own port. Running pnpm dev in the folder registers it too.',
+    details: 'The folder defaults to the current one. It needs a dev script in package.json, or a start script when there is no dev script. Vite apps get a path on the proxy, anything else runs as a service on its own port. Running pnpm dev in the folder registers it too.',
     run: addCommand,
   },
   {
     name: 'scan',
     usage: 'scan [folder]',
     summary: 'Find apps and services in a folder and pick which to add',
-    details: 'Looks at the folder and every folder one level inside it for a dev script in package.json. Shows each Vite base and service port, flags clashes with apps already added, and starts nothing. The folder defaults to the current one. Press a in the control center for the same thing with a folder prompt.',
+    details: 'Looks at the folder and every folder one level inside it for a dev or start script in package.json. Shows each Vite base and service port, flags clashes with apps already added, and starts nothing. The folder defaults to the current one. Press a in the control center for the same thing with a folder prompt.',
     run: scanCommand,
   },
   {
@@ -3560,7 +3548,7 @@ const COMMANDS = [
     name: 'doctor',
     usage: 'doctor',
     summary: 'Check the setup and every app for common problems',
-    details: 'Checks node, the shell hook, the proxy port, the agent skill, and for each app its folder, dev script, node_modules, last crash and clashing paths or ports. Exits 1 when something is broken.',
+    details: 'Checks node, the shell hook, the proxy port, the agent skill, and for each app its folder, dev or start script, node_modules, last crash and clashing paths or ports. Exits 1 when something is broken.',
     run: doctorCommand,
   },
   {
