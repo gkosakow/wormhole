@@ -65,42 +65,159 @@ const HOOK_END = '# <<< wormhole <<<';
 const HOOKED_TOOLS = ['npm', 'pnpm', 'yarn'];
 const HOOK_STAMP_LENGTH = 8;
 
+const TRUECOLOR_TERMS = ['truecolor', '24bit'];
+const SUPPORTS_TRUECOLOR = TRUECOLOR_TERMS.includes(process.env.COLORTERM);
+const RESET = '\x1b[0m';
+
+const SWATCHES = {
+  accent: {
+    rgb: [201, 184, 255],
+    index: 183,
+  },
+  muted: {
+    rgb: [138, 143, 176],
+    index: 103,
+  },
+  border: {
+    rgb: [61, 63, 102],
+    index: 60,
+  },
+  faint: {
+    rgb: [92, 96, 132],
+    index: 60,
+  },
+  live: {
+    rgb: [143, 227, 184],
+    index: 115,
+  },
+  error: {
+    rgb: [255, 143, 163],
+    index: 211,
+  },
+  warn: {
+    rgb: [245, 210, 107],
+    index: 221,
+  },
+  link: {
+    rgb: [169, 188, 255],
+    index: 147,
+  },
+  appPillBackground: {
+    rgb: [58, 47, 94],
+    index: 60,
+  },
+  appPillText: {
+    rgb: [224, 212, 255],
+    index: 189,
+  },
+  servicePillBackground: {
+    rgb: [40, 51, 82],
+    index: 237,
+  },
+  servicePillText: {
+    rgb: [184, 198, 234],
+    index: 153,
+  },
+  chipBackground: {
+    rgb: [45, 43, 74],
+    index: 236,
+  },
+  selectedBackground: {
+    rgb: [42, 40, 72],
+    index: 236,
+  },
+};
+
+const ansiFor = (params) => {
+  const { swatch, layer } = params;
+
+  const { rgb, index } = SWATCHES[swatch];
+
+  return SUPPORTS_TRUECOLOR ? `\x1b[${layer};2;${rgb.join(';')}m` : `\x1b[${layer};5;${index}m`;
+};
+
+const paint = (swatch, text) => {
+  return `${ansiFor({
+    swatch,
+    layer: 38,
+  })}${text}${RESET}`;
+};
+
+const pill = (params) => {
+  const { background, foreground, text } = params;
+
+  return `${ansiFor({
+    swatch: background,
+    layer: 48,
+  })}${ansiFor({
+    swatch: foreground,
+    layer: 38,
+  })}${text}${RESET}`;
+};
+
 const color = {
   bold: (text) => {
-    return `\x1b[1m${text}\x1b[0m`;
+    return `\x1b[1m${text}${RESET}`;
   },
   dim: (text) => {
-    return `\x1b[2m${text}\x1b[0m`;
+    return paint('muted', text);
   },
   green: (text) => {
-    return `\x1b[32m${text}\x1b[0m`;
+    return paint('live', text);
   },
   red: (text) => {
-    return `\x1b[31m${text}\x1b[0m`;
+    return paint('error', text);
   },
   yellow: (text) => {
-    return `\x1b[33m${text}\x1b[0m`;
+    return paint('warn', text);
   },
   accent: (text) => {
-    return `\x1b[38;5;152m${text}\x1b[0m`;
+    return paint('accent', text);
   },
   faint: (text) => {
-    return `\x1b[38;5;239m${text}\x1b[0m`;
+    return paint('faint', text);
   },
   blue: (text) => {
-    return `\x1b[38;5;75m${text}\x1b[0m`;
+    return paint('link', text);
+  },
+  border: (text) => {
+    return paint('border', text);
   },
   chip: (text) => {
-    return `\x1b[48;5;236m\x1b[38;5;152m${text}\x1b[0m`;
+    return pill({
+      background: 'chipBackground',
+      foreground: 'accent',
+      text,
+    });
   },
   appPill: (text) => {
-    return `\x1b[48;5;23m\x1b[38;5;152m ${text} \x1b[0m`;
+    return pill({
+      background: 'appPillBackground',
+      foreground: 'appPillText',
+      text: ` ${text} `,
+    });
   },
   servicePill: (text) => {
-    return `\x1b[48;5;237m\x1b[38;5;250m ${text} \x1b[0m`;
+    return pill({
+      background: 'servicePillBackground',
+      foreground: 'servicePillText',
+      text: ` ${text} `,
+    });
   },
   badge: (text) => {
-    return `\x1b[48;5;23m\x1b[38;5;152m ${text} \x1b[0m`;
+    return pill({
+      background: 'appPillBackground',
+      foreground: 'appPillText',
+      text: ` ${text} `,
+    });
+  },
+  selected: (text) => {
+    const background = ansiFor({
+      swatch: 'selectedBackground',
+      layer: 48,
+    });
+
+    return `${background}${text.replaceAll(RESET, `${RESET}${background}`)}${RESET}`;
   },
 };
 
@@ -136,7 +253,6 @@ const ORBIT_GRAY_STEPS = 10;
 const TYPEWRITER_CURSOR = '▍';
 const BANNER_WARMUP_FRAMES = 40;
 const BANNER_INDENT = '  ';
-const TRUECOLOR_TERMS = ['truecolor', '24bit'];
 const LIVE_REFRESH_MS = 1000;
 const LIVE_LOG_POLL_MS = 500;
 const MINUTE_MS = 60 * 1000;
@@ -1310,7 +1426,7 @@ const BOX_INSIDE_MARGIN = 1;
 const BOX_EDGE_EXTRA = 9;
 
 const boxBorder = (text) => {
-  return `\x1b[38;5;240m${text}\x1b[0m`;
+  return color.border(text);
 };
 
 const boxWidthFor = (columns) => {
@@ -1996,10 +2112,16 @@ const liveCommand = async () => {
     }
   };
 
-  const appRows = (list) => {
+  const appRows = (params) => {
+    const { list, width } = params;
+
+    const inside = width - 2 - BOX_INSIDE_MARGIN * 2;
+
     return stackRows({
       list,
       selectedIndex,
+    }).map((row, index) => {
+      return index === selectedIndex ? color.selected(padToWidth(row.replace(/^ {1,2}/, ''), inside)) : row;
     });
   };
 
@@ -2029,18 +2151,18 @@ const liveCommand = async () => {
     const back = logsBack();
 
     if (showLogs && back > 0) {
-      return `${color.bold('logs')} ${color.accent(`[paused, ${back} lines back]`)}`;
+      return `${color.bold(color.accent('logs'))} ${color.yellow(`[paused, ${back} lines back]`)}`;
     }
 
     if (!showLogs) {
-      return `${color.bold('logs')} ${color.dim('[hidden]')}`;
+      return `${color.bold(color.accent('logs'))} ${color.dim('[hidden]')}`;
     }
 
     if (logMode === 'selected' && app) {
-      return `${color.bold('logs')} ${color.dim(`[${app.name}]`)}`;
+      return `${color.bold(color.accent('logs'))} ${color.dim(`[${app.name}]`)}`;
     }
 
-    return `${color.bold('logs')} ${color.dim('[all]')}`;
+    return `${color.bold(color.accent('logs'))} ${color.dim('[all]')}`;
   };
 
   const logHint = () => {
@@ -2165,15 +2287,15 @@ const liveCommand = async () => {
 
   const bodyTitle = (app) => {
     if (scanPicker) {
-      return `  ${color.bold('add apps and services')}  ${color.dim('2/2')}`;
+      return `  ${color.bold(color.accent('add apps and services'))}  ${color.dim('2/2')}`;
     }
 
     if (scanFolderInput !== null) {
-      return `  ${color.bold('add apps and services')}  ${color.dim('1/2')}`;
+      return `  ${color.bold(color.accent('add apps and services'))}  ${color.dim('1/2')}`;
     }
 
     if (showHelp) {
-      return `  ${color.bold('keys')}`;
+      return `  ${color.bold(color.accent('keys'))}`;
     }
 
     return logTitle(app);
@@ -2511,7 +2633,7 @@ const liveCommand = async () => {
     const details = [
       '',
       ...boxed({
-        title: color.bold('stack'),
+        title: color.bold(color.accent('stack')),
         rightTitle: proxyStateLine({
           probe,
           runningCount: list.filter((listed) => {
@@ -2520,7 +2642,10 @@ const liveCommand = async () => {
           total: list.length,
         }),
         lines: windowRows({
-          lines: appRows(list),
+          lines: appRows({
+            list,
+            width: boxWidth,
+          }),
           room: stackRoom,
           focus: selectedIndex,
         }),
