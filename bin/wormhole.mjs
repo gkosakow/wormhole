@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { STATUS_PATH, VERSION_HEADER, startProxy } from '../lib/proxy.mjs';
-import { clashFor, describeFolder, devScriptName, isViteScript, readDevScript, readScript, readViteBase, scanFolders } from '../lib/scan.mjs';
+import { clashFor, describeFolder, devScriptName, isViteScript, nvmNodeBin, nvmrcVersion, readDevScript, readScript, readViteBase, scanFolders } from '../lib/scan.mjs';
 import { SPIRAL_CENTER_ROW, createBanner } from '../lib/spiral.mjs';
 import { appRgb, createLogReader, fitToWidth, followAppLogs, padToWidth, paintApp, prefixFor } from '../lib/watch.mjs';
 import {
@@ -860,7 +860,7 @@ const runWithLog = (params) => {
       ...process.env,
       ...forcedColor,
       BROWSER: 'none',
-      PATH: [...binFolders(process.cwd()), process.env.PATH].join(path.delimiter),
+      PATH: [...binFolders(process.cwd()), nvmNodeBin(process.cwd()), process.env.PATH].filter(Boolean).join(path.delimiter),
     },
   });
 
@@ -3502,6 +3502,16 @@ const appChecks = (apps) => {
       };
     }
 
+    const wantedNode = nvmrcVersion(app.directory);
+
+    if (wantedNode && !nvmNodeBin(app.directory)) {
+      return {
+        level: 'warn',
+        text: label,
+        fix: `.nvmrc wants node ${wantedNode}, which nvm doesn't have, so it runs on ${process.versions.node}. Run nvm install ${wantedNode}`,
+      };
+    }
+
     if (!hasNodeModules(app.directory)) {
       return {
         level: 'warn',
@@ -3673,7 +3683,7 @@ const COMMANDS = [
     name: 'doctor',
     usage: 'doctor',
     summary: 'Check the setup and every app for common problems',
-    details: 'Checks node, the shell hook, the proxy port, the agent skill, and for each app its folder, dev or start script, node_modules, last crash and clashing paths or ports. Exits 1 when something is broken.',
+    details: 'Checks node, the shell hook, the proxy port, the agent skill, and for each app its folder, dev or start script, .nvmrc node version, node_modules, last crash and clashing paths or ports. Exits 1 when something is broken.',
     run: doctorCommand,
   },
   {

@@ -86,7 +86,7 @@ Agents use the same commands, which never wait for input and exit non-zero on fa
 
 ## How it works
 
-The shell hook wraps `npm`, `pnpm` and `yarn`. A `dev` command, or `start` in a repo with no `dev` script, starts the proxy if needed, runs Vite on a free port and routes its `base` path to it. Any repo whose `dev` script isn't Vite runs as a service on its own port. The proxy only listens on localhost, and exits after 5 minutes with no apps running (the next app starts it again). State lives in `~/.wormhole`.
+The shell hook wraps `npm`, `pnpm` and `yarn`. A `dev` command, or `start` in a repo with no `dev` script, starts the proxy if needed, runs Vite on a free port and routes its `base` path to it. Any repo whose `dev` script isn't Vite runs as a service on its own port. Each app runs on the Node version its `.nvmrc` names, when nvm has it installed. The proxy only listens on localhost, and exits after 5 minutes with no apps running (the next app starts it again). State lives in `~/.wormhole`.
 
 No dependencies. `npm test` runs the tests.
 
