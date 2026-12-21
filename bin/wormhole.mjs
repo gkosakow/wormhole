@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import { STATUS_PATH, VERSION_HEADER, startProxy } from '../lib/proxy.mjs';
 import { clashFor, describeFolder, devScriptName, isViteScript, nvmNodeBin, nvmrcVersion, readDevScript, readScript, readViteBase, scanFolders } from '../lib/scan.mjs';
+import { SHARE_PORT, backgroundPid, browseShares, shareAddresses, listShare, readLastBorrow, relayPort, resolveShare, saveLastBorrow, shareName, startBackground, startShare, stopBackground } from '../lib/share.mjs';
 import { SPIRAL_CENTER_ROW, createBanner } from '../lib/spiral.mjs';
 import { buildGroupRows, deleteGroup, groupAction, logNamesFor, readFoldedGroups, readGroups, renameGroup, saveGroup, toggleFold } from '../lib/groups.mjs';
 import { cachedBranch } from '../lib/git.mjs';
@@ -284,8 +285,10 @@ const LOG_PAGE_BACK_KEYS = ['\x1b[1;2D', '\x1b[5~'];
 const LOG_PAGE_FORWARD_KEYS = ['\x1b[1;2C', '\x1b[6~'];
 const CLEAR_LOGS_KEYS = ['c'];
 const LOG_LIVE_KEYS = ['\x1b[F', '\x1b[4~', 'g', 'G'];
-const UP_KEYS = ['\x1b[A', 'k'];
-const DOWN_KEYS = ['\x1b[B', 'j'];
+const UP_ARROW_KEYS = ['\x1b[A'];
+const DOWN_ARROW_KEYS = ['\x1b[B'];
+const UP_KEYS = [...UP_ARROW_KEYS, 'k'];
+const DOWN_KEYS = [...DOWN_ARROW_KEYS, 'j'];
 const ENTER_KEYS = ['\r', '\n'];
 const RESTART_APP_KEYS = ['r'];
 const OPEN_APP_KEYS = ['o'];
@@ -302,6 +305,11 @@ const EDIT_GROUP_KEYS = ['e'];
 const NEW_GROUP_KEYS = ['n'];
 const BACKSPACE_KEYS = ['\x7f', '\b'];
 const MAX_PORT_DIGITS = 5;
+const SHARE_KEYS = ['s'];
+const BORROW_KEYS = ['b'];
+const BORROW_PORT_OFFSET = Number(process.env.WORMHOLE_BORROW_OFFSET ?? 0);
+const BORROWED_DIRECTORY_PREFIX = '/borrowed from ';
+const BORROW_SETTLE_MS = 3000;
 const SERVICE_PORT_POLL_MS = 1000;
 const FORGET_CONFIRM_MS = 3000;
 const MESSAGE_MS = 4000;
@@ -319,6 +327,7 @@ const FOOTER_KEYS = [['enter', 'start/stop'], ['o', 'open'], ['r', 'restart'], [
 const SCAN_FOOTER_KEYS = [['space', 'pick'], ['a', 'all'], ['enter', 'add'], ['esc', 'cancel']];
 const FOLDER_FOOTER_KEYS = [['enter', 'scan'], ['tab', 'complete'], ['esc', 'cancel']];
 const PORT_FOOTER_KEYS = [['enter', 'save'], ['esc', 'cancel']];
+const BORROW_FOOTER_KEYS = [['↑ ↓', 'pick nearby'], ['enter', 'borrow'], ['esc', 'cancel']];
 const GROUP_PICKER_FOOTER_KEYS = [['space', 'pick'], ['enter', 'save'], ['n', 'rename'], ['esc', 'cancel']];
 const GROUP_NAME_FOOTER_KEYS = [['enter', 'next'], ['esc', 'cancel']];
 const PILL_WIDTH = 9;
@@ -1652,7 +1661,14 @@ const shownProxyUrl = () => {
   return proxyUrl().replace(/\/$/, '');
 };
 
-const proxyStateLine = (params) => {
+const shareStateText = () => {
+  const sharing = backgroundPid('share') ? `  ${color.accent(`◉ sharing on ${shareAddresses().join(', ')}`)}` : '';
+  const borrowing = backgroundPid('borrow') ? `  ${color.accent(`↪ borrowing ${readLastBorrow()}`)}` : '';
+
+  return `${sharing}${borrowing}`;
+};
+
+const proxyStateText = (params) => {
   const { probe, runningCount, total } = params;
 
   const separator = '  ';
@@ -1671,6 +1687,10 @@ const proxyStateLine = (params) => {
   }
 
   return `${color.green('● live')}  ${color.blue(shownProxyUrl())}${separator}${counts}${separator}${color.faint('w: stop')}`;
+};
+
+const proxyStateLine = (params) => {
+  return `${proxyStateText(params)}${shareStateText()}`;
 };
 
 const TREE_BRANCH_WIDTH = 4;
@@ -1707,6 +1727,8 @@ const HELP_LINES = [
   ['w', 'stop or start the proxy'],
   ['u', 'restart the proxy (applies updates)'],
   ['p', 'change the proxy port'],
+  ['s', 'share your running apps with people on this network, or stop'],
+  ['b', "borrow a teammate's running apps, or give them back"],
   ['?  or  esc', 'show or hide this help'],
   ['q', 'quit (apps keep running, `wormhole stop` stops them)'],
 ];
@@ -2231,6 +2253,8 @@ const liveCommand = async () => {
   let message = null;
   let pendingForget = null;
   let portInput = null;
+  let borrowInput = null;
+  let nearbyNames = null;
   let scanPicker = null;
   let scanFolderInput = null;
   let groupPicker = null;
@@ -2604,6 +2628,122 @@ const liveCommand = async () => {
     flash(`proxy moved to ${proxyUrl()}. Update any OAuth allowed URLs to match`, 'ok');
   };
 
+  const toggleShare = () => {
+    if (backgroundPid('share')) {
+      stopBackground('share');
+      flash('stopped sharing', 'ok');
+      return;
+    }
+
+    startBackground({
+      kind: 'share',
+      scriptPath: SCRIPT_PATH,
+      args: [],
+    });
+    flash(`sharing as ${shareName()}. Teammates press b and pick you, or type ${shareAddresses()[0] ?? 'your address'}`, 'ok');
+  };
+
+  const openBorrow = async () => {
+    if (backgroundPid('borrow')) {
+      stopBackground('borrow');
+      await sleep(POLL_MS);
+      await refresh();
+      flash(`gave back ${readLastBorrow()}'s apps`, 'ok');
+      return;
+    }
+
+    borrowInput = readLastBorrow();
+    nearbyNames = null;
+
+    browseShares().then((names) => {
+      nearbyNames = names.filter((name) => {
+        return name !== shareName();
+      });
+      isDirty = true;
+    });
+  };
+
+  const confirmBorrow = async () => {
+    const target = borrowInput.trim() || (nearbyNames?.length === 1 ? nearbyNames[0] : '');
+
+    borrowInput = null;
+
+    if (!target) {
+      flash('type a name from the nearby list, or an address like 10.0.10.12', 'warn');
+      return;
+    }
+
+    saveLastBorrow(target);
+    startBackground({
+      kind: 'borrow',
+      scriptPath: SCRIPT_PATH,
+      args: [target],
+    });
+    flash(`borrowing from ${target}...`);
+    await sleep(BORROW_SETTLE_MS);
+    await refresh();
+
+    if (!backgroundPid('borrow')) {
+      flash(`could not borrow from ${target}. See ~/.wormhole/borrow.log`, 'warn');
+      return;
+    }
+
+    flash(`borrowing from ${target}. Press b to give everything back`, 'ok');
+  };
+
+  const borrowRows = () => {
+    const rows = ['', `    ${color.dim('from')}  ${borrowInput}${color.accent(TYPEWRITER_CURSOR)}`, '', `    ${color.dim('nearby on this wifi')}`];
+
+    if (nearbyNames === null) {
+      rows.push(`      ${color.dim('looking...')}`);
+    } else if (nearbyNames.length === 0) {
+      rows.push(`      ${color.dim('nobody is sharing here. On the VPN, type their address (they see it when they press s)')}`);
+    }
+
+    for (const name of nearbyNames ?? []) {
+      const isPicked = name === borrowInput;
+
+      rows.push(isPicked ? `    ${color.accent('❯')} ${color.bold(name)}` : `      ${name}`);
+    }
+
+    rows.push('', `    ${color.dim('your address')}  ${shareAddresses().join(', ') || color.dim('not on a network')}`);
+
+    return rows;
+  };
+
+  const handleBorrowKey = async (key) => {
+    if (ESCAPE_KEYS.includes(key)) {
+      borrowInput = null;
+      return;
+    }
+
+    if (ENTER_KEYS.includes(key)) {
+      await confirmBorrow();
+      return;
+    }
+
+    const step = DOWN_ARROW_KEYS.includes(key) || TAB_KEYS.includes(key) ? 1 : (UP_ARROW_KEYS.includes(key) ? -1 : 0);
+
+    if (step !== 0 && nearbyNames?.length > 0) {
+      const index = nearbyNames.indexOf(borrowInput);
+      const nextIndex = index === -1 && step === -1 ? nearbyNames.length - 1 : index + step;
+
+      borrowInput = nearbyNames[(nextIndex + nearbyNames.length) % nearbyNames.length];
+      return;
+    }
+
+    if (BACKSPACE_KEYS.includes(key)) {
+      borrowInput = borrowInput.slice(0, -1);
+      return;
+    }
+
+    const isTyped = !key.startsWith('\x1b') && !/[\x00-\x1f\x7f]/.test(key);
+
+    if (isTyped) {
+      borrowInput += key;
+    }
+  };
+
   const handlePortKey = async (key) => {
     if (ESCAPE_KEYS.includes(key)) {
       portInput = null;
@@ -2682,7 +2822,7 @@ const liveCommand = async () => {
   };
 
   const logHint = () => {
-    const hasBody = scanPicker || scanFolderInput !== null || groupPicker || groupNameInput !== null || showHelp;
+    const hasBody = scanPicker || scanFolderInput !== null || borrowInput !== null || groupPicker || groupNameInput !== null || showHelp;
 
     if (hasBody) {
       return '';
@@ -2846,6 +2986,10 @@ const liveCommand = async () => {
 
     if (scanFolderInput !== null) {
       return `  ${color.bold(color.accent('add apps and services'))}  ${color.dim('1/2')}`;
+    }
+
+    if (borrowInput !== null) {
+      return `  ${color.bold(color.accent("borrow a teammate's stack"))}`;
     }
 
     if (showHelp) {
@@ -3123,6 +3267,10 @@ const liveCommand = async () => {
       return PORT_FOOTER_KEYS;
     }
 
+    if (borrowInput !== null) {
+      return BORROW_FOOTER_KEYS;
+    }
+
     const row = selectedRow();
 
     if (row?.kind === 'group') {
@@ -3154,6 +3302,10 @@ const liveCommand = async () => {
 
     if (scanFolderInput !== null) {
       return ['', `    ${color.dim('repos folder')}  ${scanFolderInput}${color.accent(TYPEWRITER_CURSOR)}`];
+    }
+
+    if (borrowInput !== null) {
+      return borrowRows().slice(0, Math.max(0, bodyRows));
     }
 
     if (showHelp) {
@@ -3198,7 +3350,7 @@ const liveCommand = async () => {
       keys: footerKeys(),
       width: columns - 1,
     })];
-    const isCollapsed = !showLogs && !scanPicker && scanFolderInput === null && !groupPicker && groupNameInput === null && !showHelp;
+    const isCollapsed = !showLogs && !scanPicker && scanFolderInput === null && borrowInput === null && !groupPicker && groupNameInput === null && !showHelp;
     const logRoom = isCollapsed ? 0 : LIVE_MIN_LOG_ROWS;
     const stackRoom = rows - footer.length - compactHeader.length - STACK_CHROME_ROWS - logRoom;
     const bodyTop = boxTop({
@@ -3596,6 +3748,21 @@ const liveCommand = async () => {
 
     if (portInput !== null) {
       await handlePortKey(key);
+      return;
+    }
+
+    if (borrowInput !== null) {
+      await handleBorrowKey(key);
+      return;
+    }
+
+    if (SHARE_KEYS.includes(key)) {
+      toggleShare();
+      return;
+    }
+
+    if (BORROW_KEYS.includes(key)) {
+      await openBorrow();
       return;
     }
 
@@ -4383,6 +4550,130 @@ const doctorCommand = async () => {
   process.exitCode = failures.length > 0 ? 1 : 0;
 };
 
+
+const shareCommand = async () => {
+  const { server, advertiser } = await startShare();
+
+  console.log(`${color.accent('sharing')} your stack as ${color.bold(shareName())} on port ${SHARE_PORT}`);
+
+  for (const address of shareAddresses()) {
+    console.log(`  ${color.dim('or by address:')} wormhole borrow ${address}`);
+  }
+
+  console.log(color.dim('  anyone on this network can reach your running apps. ctrl-c stops sharing.'));
+
+  const stopSharing = () => {
+    advertiser.kill();
+    server.close();
+    process.exit(0);
+  };
+
+  process.on('SIGINT', stopSharing);
+  process.on('SIGTERM', stopSharing);
+};
+
+const findShareAddress = async (target) => {
+  const isAddress = Boolean(target) && /[.:]/.test(target);
+
+  if (isAddress) {
+    const [host, port] = target.split(/:(?=\d+$)/);
+
+    return {
+      host,
+      port: Number(port ?? SHARE_PORT),
+    };
+  }
+
+  const names = await browseShares();
+
+  if (names.length === 0) {
+    fail('no one nearby is sharing. They run wormhole share, or you run wormhole borrow <their address>.');
+  }
+
+  const name = target ?? (names.length === 1 ? names[0] : null);
+
+  if (!name) {
+    fail(`several people are sharing: ${names.join(', ')}. Run wormhole borrow <name>.`);
+  }
+
+  const address = await resolveShare(name);
+
+  if (!address) {
+    fail(`could not find ${name} on this network`);
+  }
+
+  return address;
+};
+
+const borrowCommand = async () => {
+  const [target, ...pickedNames] = process.argv.slice(3);
+  const address = await findShareAddress(target);
+  const share = await listShare(address);
+
+  const picked = share.routes.filter((route) => {
+    return pickedNames.length === 0 || pickedNames.includes(route.name);
+  });
+
+  if (picked.length === 0) {
+    fail(`${share.name} has nothing running to borrow`);
+  }
+
+  await ensureProxy();
+
+  const localRoutes = readRoutes();
+  const borrowedNames = [];
+
+  for (const route of picked) {
+    const localPort = route.port + BORROW_PORT_OFFSET;
+    const isApp = route.base !== SERVICE_BASE;
+
+    const clash = localRoutes.find((local) => {
+      return local.name === route.name || (isApp && local.base === route.base);
+    });
+
+    if (clash) {
+      console.log(`  ${color.yellow('skip')} ${route.name}: yours is running as ${clash.name}`);
+      continue;
+    }
+
+    const relay = await relayPort({
+      address,
+      remotePort: route.port,
+      localPort,
+    });
+
+    if (relay.error) {
+      console.log(`  ${color.yellow('skip')} ${route.name}: port ${localPort} is busy here (${relay.error})`);
+      continue;
+    }
+
+    writeRoute({
+      name: route.name,
+      port: localPort,
+      base: route.base,
+      directory: `${BORROWED_DIRECTORY_PREFIX}${share.name}`,
+    });
+    borrowedNames.push(route.name);
+
+    const where = isApp ? `http://localhost:${PROXY_PORT}${appPath(route.base)}` : `localhost:${localPort}`;
+
+    console.log(`  ${color.green('↪')} ${route.name}  ${where}`);
+  }
+
+  console.log(color.dim(`borrowing from ${share.name}. ctrl-c gives everything back.`));
+
+  const giveBack = () => {
+    for (const name of borrowedNames) {
+      removeRoute(name);
+    }
+
+    process.exit(0);
+  };
+
+  process.on('SIGINT', giveBack);
+  process.on('SIGTERM', giveBack);
+};
+
 const COMMANDS = [
   {
     name: '',
@@ -4446,6 +4737,20 @@ const COMMANDS = [
     summary: 'Stop one app or group, or every app and the proxy',
     details: 'With no app, apps started in terminal tabs stop too, and so does the proxy.',
     run: stopCommand,
+  },
+  {
+    name: 'share',
+    usage: 'share',
+    summary: 'Let people on this network borrow your running apps',
+    details: `Listens on port ${SHARE_PORT} and announces you on the local network. Only ports of running apps and services are reachable. Ctrl-c stops sharing.`,
+    run: shareCommand,
+  },
+  {
+    name: 'borrow',
+    usage: 'borrow [name|address] [app...]',
+    summary: "Use a teammate's running apps as if they ran here",
+    details: 'Finds teammates running wormhole share on this network, or takes an address. Their apps show up on your proxy and their services on the same ports here. Name apps to borrow only those. Ctrl-c gives them back.',
+    run: borrowCommand,
   },
   {
     name: 'doctor',
