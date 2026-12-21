@@ -1130,6 +1130,20 @@ const routeUrl = (route) => {
   return proxyUrl(appPath(route.base));
 };
 
+const isRouteUp = (route) => {
+  return Boolean(route) && !isPending(route) && (route.port > 0 || isService(route));
+};
+
+const runningMessage = (params) => {
+  const { name, route } = params;
+
+  if (route.port > 0) {
+    return `${name} is running at ${routeUrl(route)}`;
+  }
+
+  return `${name} is running (no port)`;
+};
+
 const PROXY_STATE_NAMES = {
   proxy: 'live',
   free: 'off',
@@ -1240,7 +1254,7 @@ const waitUntilUp = async (params) => {
       return candidate.name === name;
     });
 
-    if (route && !isPending(route) && route.port > 0) {
+    if (isRouteUp(route)) {
       return route;
     }
 
@@ -1260,8 +1274,8 @@ const startOne = async (name) => {
     return route.name === name;
   });
 
-  if (running && !isPending(running) && running.port > 0) {
-    say(`${name} is already running at ${routeUrl(running)}`);
+  if (isRouteUp(running)) {
+    say(`${name} is already running${running.port > 0 ? ` at ${routeUrl(running)}` : ''}`);
     return;
   }
 
@@ -1279,7 +1293,10 @@ const startOne = async (name) => {
   });
 
   if (route) {
-    say(`${name} is running at ${routeUrl(route)}`);
+    say(runningMessage({
+      name,
+      route,
+    }));
     return;
   }
 
@@ -1325,7 +1342,7 @@ const startStack = async (stack) => {
       return route.name === app.name;
     });
 
-    if (running && !isPending(running) && running.port > 0) {
+    if (isRouteUp(running)) {
       return Promise.resolve({
         name: app.name,
         route: running,
@@ -1352,7 +1369,10 @@ const startStack = async (stack) => {
 
   for (const { name, route } of results) {
     if (route) {
-      say(`${name} is running at ${routeUrl(route)}`);
+      say(runningMessage({
+        name,
+        route,
+      }));
       continue;
     }
 
@@ -1420,7 +1440,7 @@ const stackCommand = () => {
   const [name, ...rest] = commandArgs;
   const stacks = readStacks();
 
-  if (!name) {
+  if (name === undefined) {
     if (stacks.length === 0) {
       say('no stacks yet. Make one with wormhole stack <name> <app...>');
       return;
@@ -1442,6 +1462,12 @@ const stackCommand = () => {
     deleteStack(name);
     say(`deleted stack ${color.bold(name)}. Its apps stay`);
     return;
+  }
+
+  const isBadName = !name.trim() || name.startsWith('-');
+
+  if (isBadName) {
+    fail('a stack name must not be empty or start with -');
   }
 
   if (rest.length === 0) {
@@ -2275,7 +2301,7 @@ const liveCommand = async () => {
       const route = routes.find((candidate) => {
         return candidate.name === name;
       });
-      const isUp = route && !isPending(route) && route.port > 0;
+      const isUp = isRouteUp(route);
 
       if (isUp) {
         starting.delete(name);
@@ -3352,7 +3378,8 @@ const liveCommand = async () => {
       return `${name} is an app name, pick another`;
     }
 
-    const isOtherStack = name !== stackPicker?.name() && stacks.some((stack) => {
+    const isOwnName = name === stackPicker?.name() || name === stackOriginalName;
+    const isOtherStack = !isOwnName && stacks.some((stack) => {
       return stack.name === name;
     });
 

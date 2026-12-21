@@ -154,9 +154,10 @@ test('folds a stack to its header', () => {
 
 const SCRIPT = path.join(import.meta.dirname, '..', 'bin', 'wormhole.mjs');
 const UNUSED_PORT = '39127';
+const WORKER_START_LIMIT_MS = 15 * 1000;
 
 const makeHome = () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wormhole-stack-cli-'));
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wormhole-stack-cli-')));
 
   fs.mkdirSync(path.join(home, 'apps'));
 
@@ -297,4 +298,74 @@ test('starting a stack names the member that failed and exits non-zero', () => {
 
   assert.notEqual(result.code, 0);
   assert.match(result.output, /shop: web did not start/);
+});
+
+test('forgetting an app takes it out of its stacks and deletes stacks left empty', async () => {
+  const { removeApp } = await import('../lib/state.mjs');
+
+  reset();
+  saveStack({
+    name: 'shop',
+    apps: ['web', 'api'],
+    appNames: APP_NAMES,
+  });
+  saveStack({
+    name: 'solo',
+    apps: ['web'],
+    appNames: APP_NAMES,
+  });
+  removeApp('web');
+
+  assert.deepEqual(readStacks(), [
+    {
+      name: 'shop',
+      apps: ['api'],
+    },
+  ]);
+});
+
+test('refuses an empty or flag-like stack name', () => {
+  const home = makeHome();
+
+  for (const name of ['', '-x']) {
+    const result = runCli({
+      home,
+      args: ['stack', name, 'web'],
+    });
+
+    assert.notEqual(result.code, 0);
+  }
+
+  assert.match(runCli({
+    home,
+    args: ['stack'],
+  }).output, /no stacks/);
+});
+
+test('starting a stack counts a running worker with no port as up', () => {
+  const home = makeHome();
+
+  fs.writeFileSync(path.join(home, 'code', 'web', 'package.json'), JSON.stringify({
+    scripts: {
+      dev: 'node -e "setInterval(() => {}, 1000)"',
+    },
+  }));
+  runCli({
+    home,
+    args: ['stack', 'shop', 'web'],
+  });
+
+  const startedAt = Date.now();
+  const result = runCli({
+    home,
+    args: ['start', 'shop'],
+  });
+
+  runCli({
+    home,
+    args: ['stop'],
+  });
+
+  assert.equal(result.code, 0, result.output);
+  assert.ok(Date.now() - startedAt < WORKER_START_LIMIT_MS);
 });
