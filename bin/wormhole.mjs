@@ -296,6 +296,8 @@ const PORT_KEYS = ['p'];
 const SCAN_KEYS = ['a'];
 const PICK_KEYS = [' '];
 const PICK_ALL_KEYS = ['a', 'A'];
+const EDIT_STACK_KEYS = ['e'];
+const NEW_STACK_KEYS = ['n'];
 const BACKSPACE_KEYS = ['\x7f', '\b'];
 const MAX_PORT_DIGITS = 5;
 const SERVICE_PORT_POLL_MS = 1000;
@@ -314,6 +316,8 @@ const FOOTER_KEYS = [['enter', 'start/stop'], ['o', 'open'], ['r', 'restart'], [
 const SCAN_FOOTER_KEYS = [['space', 'pick'], ['a', 'all'], ['enter', 'add'], ['esc', 'cancel']];
 const FOLDER_FOOTER_KEYS = [['enter', 'scan'], ['tab', 'complete'], ['esc', 'cancel']];
 const PORT_FOOTER_KEYS = [['enter', 'save'], ['esc', 'cancel']];
+const STACK_PICKER_FOOTER_KEYS = [['space', 'pick'], ['enter', 'save'], ['n', 'rename'], ['esc', 'cancel']];
+const STACK_NAME_FOOTER_KEYS = [['enter', 'next'], ['esc', 'cancel']];
 const LOOSE_FOOTER_KEYS = [['space', 'fold'], ['n', 'new stack'], ['?', 'more'], ['q', 'quit']];
 const PILL_WIDTH = 9;
 const FOOTER_INDENT = '  ';
@@ -1918,6 +1922,88 @@ const createScanPicker = (params) => {
   };
 };
 
+const createStackPicker = (params) => {
+  const { name, members, apps } = params;
+
+  const picked = new Set(members);
+  let cursor = 0;
+  let currentName = name;
+
+  const rows = (height) => {
+    const nameWidth = Math.max(0, ...apps.map((app) => {
+      return app.name.length;
+    }));
+    const listHeight = Math.max(1, height - SCAN_HEADER_ROWS);
+    const first = Math.min(Math.max(0, cursor - Math.floor(listHeight / 2)), Math.max(0, apps.length - listHeight));
+    const header = [
+      '',
+      `  ${color.dim('apps in')} ${color.bold(currentName)}  ${color.faint('·')}  ${color.green(String(picked.size))} ${color.dim('picked')}`,
+      '',
+    ];
+    const list = apps.slice(first, first + listHeight).map((app, offset) => {
+      const index = first + offset;
+      const pointer = index === cursor ? color.accent('▸') : ' ';
+      const box = picked.has(app.name) ? color.green('[x]') : color.dim('[ ]');
+
+      return `  ${pointer} ${box} ${app.name.padEnd(nameWidth)}  ${kindPill(kindFor(app))}  ${color.dim(whereFor(app))}`;
+    });
+
+    return [...header, ...list];
+  };
+
+  const handleKey = (key) => {
+    if (ESCAPE_KEYS.includes(key) || QUIT_KEYS.includes(key)) {
+      return 'cancel';
+    }
+
+    if (ENTER_KEYS.includes(key)) {
+      return 'save';
+    }
+
+    if (NEW_STACK_KEYS.includes(key)) {
+      return 'rename';
+    }
+
+    if (UP_KEYS.includes(key)) {
+      cursor = Math.max(0, cursor - 1);
+    }
+
+    if (DOWN_KEYS.includes(key)) {
+      cursor = Math.min(apps.length - 1, cursor + 1);
+    }
+
+    const current = apps[cursor];
+
+    if (PICK_KEYS.includes(key) && current) {
+      if (picked.has(current.name)) {
+        picked.delete(current.name);
+      } else {
+        picked.add(current.name);
+      }
+    }
+
+    return null;
+  };
+
+  return {
+    rows,
+    handleKey,
+    picked: () => {
+      return apps.map((app) => {
+        return app.name;
+      }).filter((appName) => {
+        return picked.has(appName);
+      });
+    },
+    name: () => {
+      return currentName;
+    },
+    rename: (newName) => {
+      currentName = newName;
+    },
+  };
+};
+
 const isFolder = (folder) => {
   try {
     return fs.statSync(folder).isDirectory();
@@ -2104,6 +2190,9 @@ const liveCommand = async () => {
   let portInput = null;
   let scanPicker = null;
   let scanFolderInput = null;
+  let stackPicker = null;
+  let stackOriginalName = null;
+  let stackNameInput = null;
   const starting = new Map();
   const logBuffer = [];
   let keyQueue = Promise.resolve();
@@ -2531,7 +2620,7 @@ const liveCommand = async () => {
   };
 
   const logHint = () => {
-    const hasBody = scanPicker || scanFolderInput !== null || showHelp;
+    const hasBody = scanPicker || scanFolderInput !== null || stackPicker || stackNameInput !== null || showHelp;
 
     if (hasBody) {
       return '';
@@ -2681,6 +2770,14 @@ const liveCommand = async () => {
   };
 
   const bodyTitle = (app) => {
+    if (stackNameInput !== null) {
+      return `  ${color.bold(color.accent('stack name'))}`;
+    }
+
+    if (stackPicker) {
+      return `  ${color.bold(color.accent('edit stack'))} ${color.bold(stackPicker.name())}`;
+    }
+
     if (scanPicker) {
       return `  ${color.bold(color.accent('add apps and services'))}  ${color.dim('2/2')}`;
     }
@@ -2944,6 +3041,14 @@ const liveCommand = async () => {
   };
 
   const footerKeys = () => {
+    if (stackNameInput !== null) {
+      return STACK_NAME_FOOTER_KEYS;
+    }
+
+    if (stackPicker) {
+      return STACK_PICKER_FOOTER_KEYS;
+    }
+
     if (scanPicker) {
       return SCAN_FOOTER_KEYS;
     }
@@ -2976,6 +3081,14 @@ const liveCommand = async () => {
       columns,
       list,
     } = params;
+
+    if (stackNameInput !== null) {
+      return ['', `    ${color.dim('stack name')}  ${stackNameInput}${color.accent(TYPEWRITER_CURSOR)}`];
+    }
+
+    if (stackPicker) {
+      return stackPicker.rows(Math.max(0, bodyRows)).slice(0, Math.max(0, bodyRows));
+    }
 
     if (scanPicker) {
       return scanPicker.rows(Math.max(0, bodyRows)).slice(0, Math.max(0, bodyRows));
@@ -3028,7 +3141,7 @@ const liveCommand = async () => {
       keys: footerKeys(),
       width: columns - 1,
     })];
-    const isCollapsed = !showLogs && !scanPicker && scanFolderInput === null && !showHelp;
+    const isCollapsed = !showLogs && !scanPicker && scanFolderInput === null && !stackPicker && stackNameInput === null && !showHelp;
     const logRoom = isCollapsed ? 0 : LIVE_MIN_LOG_ROWS;
     const stackRoom = rows - footer.length - compactHeader.length - STACK_CHROME_ROWS - logRoom;
     const bodyTop = boxTop({
@@ -3213,6 +3326,141 @@ const liveCommand = async () => {
     }
   };
 
+  const appNames = () => {
+    return apps.map((app) => {
+      return app.name;
+    });
+  };
+
+  const openStackPicker = (params) => {
+    const { name, members, isExisting } = params;
+
+    stackOriginalName = isExisting ? name : null;
+    stackPicker = createStackPicker({
+      name,
+      members,
+      apps: appList(),
+    });
+  };
+
+  const nameProblem = (name) => {
+    if (!name) {
+      return 'type a name for the stack';
+    }
+
+    if (appNames().includes(name)) {
+      return `${name} is an app name, pick another`;
+    }
+
+    const isOtherStack = name !== stackPicker?.name() && stacks.some((stack) => {
+      return stack.name === name;
+    });
+
+    if (isOtherStack) {
+      return `there is already a stack named ${name}`;
+    }
+
+    return null;
+  };
+
+  const confirmStackName = () => {
+    const name = stackNameInput.trim();
+    const problem = nameProblem(name);
+
+    if (problem) {
+      flash(problem, 'warn');
+      return;
+    }
+
+    stackNameInput = null;
+
+    if (stackPicker) {
+      stackPicker.rename(name);
+      return;
+    }
+
+    openStackPicker({
+      name,
+      members: [],
+      isExisting: false,
+    });
+  };
+
+  const handleStackNameKey = (key) => {
+    if (ESCAPE_KEYS.includes(key)) {
+      stackNameInput = null;
+      return;
+    }
+
+    if (ENTER_KEYS.includes(key)) {
+      confirmStackName();
+      return;
+    }
+
+    if (BACKSPACE_KEYS.includes(key)) {
+      stackNameInput = stackNameInput.slice(0, -1);
+      return;
+    }
+
+    const isTyped = !key.startsWith('\x1b') && !/[\x00-\x1f\x7f]/.test(key);
+
+    if (isTyped) {
+      stackNameInput += key;
+    }
+  };
+
+  const saveStackPicker = () => {
+    const name = stackPicker.name();
+    const picked = stackPicker.picked();
+
+    if (stackOriginalName && stackOriginalName !== name) {
+      renameStack({
+        from: stackOriginalName,
+        to: name,
+        appNames: appNames(),
+      });
+    }
+
+    saveStack({
+      name,
+      apps: picked,
+      appNames: appNames(),
+    });
+    stackPicker = null;
+    stackOriginalName = null;
+    stacks = readStacks();
+    folded = readFoldedStacks();
+
+    if (picked.length === 0) {
+      flash(`deleted stack ${name}`, 'ok');
+      return;
+    }
+
+    selectedIndex = Math.max(0, treeRows().findIndex((row) => {
+      return row.kind === 'stack' && row.name === name;
+    }));
+    flash(`${name}: ${picked.length} ${picked.length === 1 ? 'app' : 'apps'}. Press enter to start them`, 'ok');
+  };
+
+  const handleStackPickerKey = (key) => {
+    const action = stackPicker.handleKey(key);
+
+    if (action === 'cancel') {
+      stackPicker = null;
+      stackOriginalName = null;
+      return;
+    }
+
+    if (action === 'rename') {
+      stackNameInput = stackPicker.name();
+      return;
+    }
+
+    if (action === 'save') {
+      saveStackPicker();
+    }
+  };
+
   const handleScanKey = (key) => {
     const action = scanPicker.handleKey(key);
 
@@ -3266,6 +3514,16 @@ const liveCommand = async () => {
 
   const handleKey = async (key) => {
     const app = selectedApp();
+
+    if (stackNameInput !== null) {
+      handleStackNameKey(key);
+      return;
+    }
+
+    if (stackPicker) {
+      handleStackPickerKey(key);
+      return;
+    }
 
     if (scanPicker) {
       handleScanKey(key);
@@ -3368,6 +3626,22 @@ const liveCommand = async () => {
     }
 
     const row = selectedRow();
+
+    if (NEW_STACK_KEYS.includes(key)) {
+      stackNameInput = '';
+      return;
+    }
+
+    if (EDIT_STACK_KEYS.includes(key) && row?.kind === 'stack') {
+      openStackPicker({
+        name: row.name,
+        members: row.members.map((member) => {
+          return member.name;
+        }),
+        isExisting: true,
+      });
+      return;
+    }
 
     if (row && row.kind !== 'app') {
       await handleStackKey({
