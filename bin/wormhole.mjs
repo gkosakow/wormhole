@@ -1678,11 +1678,18 @@ const shownProxyUrl = () => {
   return proxyUrl().replace(/\/$/, '');
 };
 
-const shareStateText = () => {
-  const sharing = backgroundPid('share') ? `  ${color.accent(`◉ sharing as ${shareName()} on ${shareAddresses().join(', ')}`)}` : '';
-  const borrowing = backgroundPid('borrow') ? `  ${color.accent(`↪ borrowing from ${readBorrowFrom()}`)}` : '';
+const shareStateLines = () => {
+  const lines = [];
 
-  return `${sharing}${borrowing}`;
+  if (backgroundPid('share')) {
+    lines.push(`${color.accent('◉ sharing')}  ${color.dim('as')} ${shareName()}  ${color.dim('on')} ${shareAddresses().join(', ')}  ${color.faint('s: stop')}`);
+  }
+
+  if (backgroundPid('borrow')) {
+    lines.push(`${color.accent('↪ borrowing')}  ${color.dim('from')} ${readBorrowFrom()}  ${color.faint('b: change')}`);
+  }
+
+  return lines;
 };
 
 const proxyStateText = (params) => {
@@ -1707,7 +1714,7 @@ const proxyStateText = (params) => {
 };
 
 const proxyStateLine = (params) => {
-  return `${proxyStateText(params)}${shareStateText()}`;
+  return [proxyStateText(params), ...shareStateLines()].join('  ');
 };
 
 const TREE_BRANCH_WIDTH = 4;
@@ -3632,7 +3639,15 @@ const liveCommand = async () => {
     })];
     const isCollapsed = !showLogs && !scanPicker && scanFolderInput === null && borrowInput === null && !borrowPicker && !groupPicker && groupNameInput === null && !showHelp;
     const logRoom = isCollapsed ? 0 : LIVE_MIN_LOG_ROWS;
-    const stackRoom = rows - footer.length - compactHeader.length - STACK_CHROME_ROWS - logRoom;
+    const statusLines = [proxyStateText({
+      probe,
+      runningCount: list.filter((listed) => {
+        return listed.status === 'running';
+      }).length,
+      total: list.length,
+    }), ...shareStateLines()];
+    const statusBoxRows = statusLines.length + 2;
+    const stackRoom = rows - footer.length - compactHeader.length - STACK_CHROME_ROWS - statusBoxRows - logRoom;
     const bodyTop = boxTop({
       title: bodyTitle(app),
       width: boxWidth,
@@ -3640,14 +3655,13 @@ const liveCommand = async () => {
     const details = [
       '',
       ...boxed({
+        title: color.bold(color.accent('status')),
+        lines: statusLines,
+        width: boxWidth,
+      }),
+      boxBottom(boxWidth),
+      ...boxed({
         title: color.bold(color.accent('stack')),
-        rightTitle: proxyStateLine({
-          probe,
-          runningCount: list.filter((listed) => {
-            return listed.status === 'running';
-          }).length,
-          total: list.length,
-        }),
         lines: windowRows({
           lines: appRows({
             list,
