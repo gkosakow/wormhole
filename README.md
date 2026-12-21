@@ -44,9 +44,9 @@ Skip the `Local:` URL Vite prints. It bypasses wormhole, so login breaks there.
 
 ## Share with a teammate
 
-Press `s` to share your running apps. A teammate on the same wifi presses `b`, picks you, and your apps run in their wormhole at the same URLs: `localhost:3000/admin/`, your APIs on the same ports, logins included. On a VPN, nearby search doesn't work, so they type the address shown next to `◉ sharing`. They can't run their own copy of an app while borrowing yours. Press `b` again to give everything back.
+Press `s` to share your running apps. The status box shows a pairing code. A teammate on the same wifi presses `b`, picks you, types the code, ticks the apps they want, and those apps run in their wormhole at the same URLs: `localhost:3000/admin/`, your APIs on the same ports, logins included. On a VPN, nearby search doesn't work, so they type the address shown next to `◉ sharing`. They can't run their own copy of an app while borrowing yours. Press `b` again to give everything back.
 
-Anyone on the network can reach your running apps while sharing is on, so turn it off on public wifi.
+Only someone with the pairing code can borrow. Each share gets a new code, and a machine that guesses wrong 5 times is shut out until you share again. The code isn't encrypted on the wire, so still turn sharing off on public wifi.
 
 ## Keys
 
@@ -83,7 +83,7 @@ Anyone on the network can reach your running apps while sharing is on, so turn i
 | `wormhole group [name] [app...]` | List groups, make or replace one, or `--delete` it |
 | `wormhole port [number]` | Show or change the proxy port (default 3000) |
 | `wormhole share` | Let people on this network borrow your running apps |
-| `wormhole borrow [name\|address] [app...]` | Use a teammate's running apps as if they ran here |
+| `wormhole borrow [name\|address] [app...] --code <code>` | Use a teammate's running apps as if they ran here |
 | `wormhole doctor` | Check the setup and every app for common problems |
 | `WORMHOLE=0 pnpm dev` | Run one app without wormhole |
 

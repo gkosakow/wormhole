@@ -1,26 +1,43 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { SHARE_PORT, isExplicitAddress, parseRequestLine, parseShareAddress } from '../lib/share.mjs';
+import { SHARE_PORT, codeMatches, createPairingCode, isExplicitAddress, parseRequestLine, parseShareAddress } from '../lib/share.mjs';
 
-test('share answers a list request', () => {
-  assert.deepEqual(parseRequestLine('LIST'), {
+test('share reads a list request with its code', () => {
+  assert.deepEqual(parseRequestLine('LIST K7QM2P'), {
     kind: 'list',
+    code: 'K7QM2P',
   });
 });
 
-test('share reads a port request', () => {
-  assert.deepEqual(parseRequestLine('PORT 5173'), {
+test('share reads a port request with its code', () => {
+  assert.deepEqual(parseRequestLine('PORT 5173 K7QM2P'), {
     kind: 'port',
     port: 5173,
+    code: 'K7QM2P',
   });
 });
 
-test('share refuses anything else', () => {
+test('share refuses requests without a code and anything else', () => {
+  assert.equal(parseRequestLine('LIST'), null);
+  assert.equal(parseRequestLine('PORT 5173'), null);
   assert.equal(parseRequestLine('GET / HTTP/1.1'), null);
   assert.equal(parseRequestLine('PORT 5173; rm -rf'), null);
-  assert.equal(parseRequestLine('PORT 123456'), null);
-  assert.equal(parseRequestLine('PORT'), null);
+  assert.equal(parseRequestLine('PORT 123456 K7QM2P'), null);
+});
+
+test('pairing code matches only the exact code, ignoring case and dashes', () => {
+  assert.equal(codeMatches({ expected: 'K7QM2P', given: 'K7QM2P' }), true);
+  assert.equal(codeMatches({ expected: 'K7QM2P', given: 'k7q-m2p' }), true);
+  assert.equal(codeMatches({ expected: 'K7QM2P', given: 'K7QM2' }), false);
+  assert.equal(codeMatches({ expected: 'K7QM2P', given: 'K7QM2Q' }), false);
+  assert.equal(codeMatches({ expected: 'K7QM2P', given: '' }), false);
+});
+
+test('pairing codes are six characters without look-alikes', () => {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    assert.match(createPairingCode(), /^[A-HJKMNP-Z2-9]{6}$/);
+  }
 });
 
 test('borrow treats addresses as addresses', () => {
