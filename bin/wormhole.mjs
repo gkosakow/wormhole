@@ -1682,11 +1682,11 @@ const shareStateLines = () => {
   const lines = [];
 
   if (backgroundPid('share')) {
-    lines.push(`${color.accent('◉ sharing')}  ${color.dim('as')} ${shareName()}  ${color.dim('on')} ${shareAddresses().join(', ')}  ${color.faint('s: stop')}`);
+    lines.push(`${color.accent('◉ sharing')}  ${color.dim('as')} ${shareName()}  ${color.dim('on')} ${shareAddresses().join(', ')}`);
   }
 
   if (backgroundPid('borrow')) {
-    lines.push(`${color.accent('↪ borrowing')}  ${color.dim('from')} ${readBorrowFrom()}  ${color.faint('b: change')}`);
+    lines.push(`${color.accent('↪ borrowing')}  ${color.dim('from')} ${readBorrowFrom()}`);
   }
 
   return lines;
@@ -1710,7 +1710,7 @@ const proxyStateText = (params) => {
     return `${color.yellow('◐ live, update ready')}  ${color.blue(shownProxyUrl())}${separator}${color.dim('press')} ${color.chip(' u ')} ${color.dim('to apply')}`;
   }
 
-  return `${color.green('● live')}  ${color.blue(shownProxyUrl())}${separator}${counts}${separator}${color.faint('w: stop')}`;
+  return `${color.green('● live')}  ${color.blue(shownProxyUrl())}${separator}${counts}`;
 };
 
 const proxyStateLine = (params) => {
@@ -3096,6 +3096,14 @@ const liveCommand = async () => {
     return `${color.bold(color.accent('logs'))} ${color.dim('[all]')}`;
   };
 
+  const statusHint = () => {
+    const proxyKey = probe.state === 'proxy' ? 'w: stop' : 'w: start';
+    const shareKey = backgroundPid('share') ? 's: stop sharing' : 's: share';
+    const borrowKey = backgroundPid('borrow') ? 'b: change' : 'b: borrow';
+
+    return color.faint(`${proxyKey}   ${shareKey}   ${borrowKey}`);
+  };
+
   const logHint = () => {
     const hasBody = scanPicker || scanFolderInput !== null || borrowInput !== null || borrowPicker || groupPicker || groupNameInput !== null || showHelp;
 
@@ -3659,7 +3667,7 @@ const liveCommand = async () => {
         lines: statusLines,
         width: boxWidth,
       }),
-      boxBottom(boxWidth),
+      boxBottom(boxWidth, statusHint()),
       ...boxed({
         title: color.bold(color.accent('stack')),
         lines: windowRows({
