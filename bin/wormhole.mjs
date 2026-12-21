@@ -3085,7 +3085,7 @@ const liveCommand = async () => {
     const row = selectedRow();
 
     if (row?.kind === 'group') {
-      return [['enter', row.runningCount > 0 ? 'stop group' : 'start group'], ['space', 'fold'], ['r', 'restart all'], ['e', 'edit group'], ['x x', 'forget'], ['?', 'more'], ['q', 'quit']];
+      return [['enter', row.runningCount > 0 ? 'stop group' : 'start group'], ['space', 'fold'], ['r', 'restart group'], ['e', 'edit group'], ['x x', 'forget'], ['?', 'more'], ['q', 'quit']];
     }
 
     return FOOTER_KEYS;
