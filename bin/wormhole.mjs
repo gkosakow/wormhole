@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 import { STATUS_PATH, VERSION_HEADER, startProxy } from '../lib/proxy.mjs';
 import { clashFor, describeFolder, devScriptName, isViteScript, nvmNodeBin, nvmrcVersion, readDevScript, readScript, readViteBase, scanFolders } from '../lib/scan.mjs';
-import { SHARE_PORT, backgroundPid, browseShares, isExplicitAddress, shareAddresses, listShare, parseShareAddress, readLastBorrow, relayPort, resolveShare, saveLastBorrow, shareName, startBackground, startShare, stopBackground } from '../lib/share.mjs';
+import { SHARE_PORT, backgroundPid, browseShares, isExplicitAddress, shareAddresses, listShare, parseShareAddress, readBorrowAddress, readBorrowFrom, readLastBorrow, saveBorrow, relayPort, resolveShare, saveLastBorrow, shareName, startBackground, startShare, stopBackground } from '../lib/share.mjs';
 import { SPIRAL_CENTER_ROW, createBanner } from '../lib/spiral.mjs';
 import { buildGroupRows, deleteGroup, groupAction, logNamesFor, readFoldedGroups, readGroups, renameGroup, saveGroup, toggleFold } from '../lib/groups.mjs';
 import { cachedBranch } from '../lib/git.mjs';
@@ -328,7 +328,8 @@ const FOOTER_KEYS = [['enter', 'start/stop'], ['o', 'open'], ['r', 'restart'], [
 const SCAN_FOOTER_KEYS = [['space', 'pick'], ['a', 'all'], ['enter', 'add'], ['esc', 'cancel']];
 const FOLDER_FOOTER_KEYS = [['enter', 'scan'], ['tab', 'complete'], ['esc', 'cancel']];
 const PORT_FOOTER_KEYS = [['enter', 'save'], ['esc', 'cancel']];
-const BORROW_FOOTER_KEYS = [['↑ ↓', 'pick nearby'], ['enter', 'borrow'], ['esc', 'cancel']];
+const BORROW_FOOTER_KEYS = [['↑ ↓', 'pick nearby'], ['enter', 'next'], ['esc', 'cancel']];
+const BORROW_PICKER_FOOTER_KEYS = [['space', 'pick'], ['a', 'all'], ['enter', 'borrow'], ['esc', 'cancel']];
 const GROUP_PICKER_FOOTER_KEYS = [['space', 'pick'], ['enter', 'save'], ['n', 'rename'], ['esc', 'cancel']];
 const GROUP_NAME_FOOTER_KEYS = [['enter', 'next'], ['esc', 'cancel']];
 const PILL_WIDTH = 9;
@@ -1571,7 +1572,21 @@ const groupHeader = (row) => {
   return `${fold} ${mark} ${color.bold(row.name)}  ${summary}`;
 };
 
+const isBorrowedRoute = (route) => {
+  return Boolean(route?.directory?.startsWith(BORROWED_DIRECTORY_PREFIX));
+};
+
+const borrowedFromFor = (app) => {
+  return isBorrowedRoute(app.route) ? app.route.directory.slice(BORROWED_DIRECTORY_PREFIX.length) : null;
+};
+
 const gitBranchFor = (app) => {
+  const borrowedFrom = borrowedFromFor(app);
+
+  if (borrowedFrom) {
+    return `↪ ${borrowedFrom}`;
+  }
+
   const gitBranch = cachedBranch(app.directory) ?? '';
 
   return gitBranch.length > GIT_BRANCH_ROW_LENGTH ? `${gitBranch.slice(0, GIT_BRANCH_ROW_LENGTH - 1)}…` : gitBranch;
@@ -1602,7 +1617,8 @@ const appRowText = (params) => {
     stopped: isCrashed ? color.red(`crashed: ${app.crash.slice(0, CRASH_ROW_LENGTH)}`) : color.dim('stopped'),
   }[app.status];
 
-  const gitBranch = gitBranchWidth > 0 ? `${color.faint(gitBranchFor(app).padEnd(gitBranchWidth))}  ` : '';
+  const paintBranch = borrowedFromFor(app) ? color.accent : color.faint;
+  const gitBranch = gitBranchWidth > 0 ? `${paintBranch(gitBranchFor(app).padEnd(gitBranchWidth))}  ` : '';
 
   return `${mark} ${isStopped ? color.dim(name) : name}  ${kindPill(kindFor(app))}  ${paintedWhere}  ${gitBranch}${state}`;
 };
@@ -1663,8 +1679,8 @@ const shownProxyUrl = () => {
 };
 
 const shareStateText = () => {
-  const sharing = backgroundPid('share') ? `  ${color.accent(`◉ sharing on ${shareAddresses().join(', ')}`)}` : '';
-  const borrowing = backgroundPid('borrow') ? `  ${color.accent(`↪ borrowing ${readLastBorrow()}`)}` : '';
+  const sharing = backgroundPid('share') ? `  ${color.accent(`◉ sharing as ${shareName()} on ${shareAddresses().join(', ')}`)}` : '';
+  const borrowing = backgroundPid('borrow') ? `  ${color.accent(`↪ borrowing from ${readBorrowFrom()}`)}` : '';
 
   return `${sharing}${borrowing}`;
 };
@@ -1729,7 +1745,8 @@ const HELP_LINES = [
   ['u', 'restart the proxy (applies updates)'],
   ['p', 'change the proxy port'],
   ['s', 'share your running apps with people on this network, or stop'],
-  ['b', "borrow a teammate's running apps, or give them back"],
+  ['b', "pick which of a teammate's running apps to borrow"],
+  ['enter on ↪', 'give back one borrowed app'],
   ['?  or  esc', 'show or hide this help'],
   ['q', 'quit (apps keep running, `wormhole stop` stops them)'],
 ];
@@ -2070,6 +2087,135 @@ const createGroupPicker = (params) => {
   };
 };
 
+const createBorrowPicker = (params) => {
+  const { share, address, borrowedNames, localRoutes } = params;
+
+  const items = share.routes.map((route) => {
+    const isApp = route.base !== SERVICE_BASE;
+    const clash = localRoutes.find((local) => {
+      const isSameSpot = isApp ? local.base === route.base : local.port === route.port;
+
+      return !isBorrowedRoute(local) && (local.name === route.name || isSameSpot);
+    });
+
+    return {
+      name: route.name,
+      kind: isApp ? 'app' : 'service',
+      where: isApp ? route.base : `:${route.port}`,
+      clash: clash?.name ?? null,
+    };
+  });
+  const picked = new Set(borrowedNames.filter((name) => {
+    return items.some((item) => {
+      return item.name === name && !item.clash;
+    });
+  }));
+  let cursor = 0;
+
+  const rows = (height) => {
+    const nameWidth = Math.max(0, ...items.map((item) => {
+      return item.name.length;
+    }));
+    const whereWidth = Math.max(0, ...items.map((item) => {
+      return item.where.length;
+    }));
+    const listHeight = Math.max(1, height - SCAN_HEADER_ROWS);
+    const first = Math.min(Math.max(0, cursor - Math.floor(listHeight / 2)), Math.max(0, items.length - listHeight));
+    const header = [
+      '',
+      `  ${color.dim('borrow from')} ${color.bold(share.name)}  ${color.faint('·')}  ${color.green(String(picked.size))} ${color.dim('picked')}`,
+      '',
+    ];
+    const list = items.slice(first, first + listHeight).map((item, offset) => {
+      const index = first + offset;
+      const pointer = index === cursor ? color.accent('▸') : ' ';
+      const where = color.dim(item.where.padEnd(whereWidth));
+
+      if (item.clash) {
+        return `  ${pointer} ${color.faint('[-]')} ${color.dim(item.name.padEnd(nameWidth))}  ${kindPill(item.kind)}  ${where}  ${color.yellow(`yours is running (${item.clash})`)}`;
+      }
+
+      const box = picked.has(item.name) ? color.green('[x]') : color.dim('[ ]');
+
+      return `  ${pointer} ${box} ${item.name.padEnd(nameWidth)}  ${kindPill(item.kind)}  ${where}`;
+    });
+
+    return [...header, ...list];
+  };
+
+  const toggle = (item) => {
+    if (item.clash) {
+      return;
+    }
+
+    if (picked.has(item.name)) {
+      picked.delete(item.name);
+      return;
+    }
+
+    picked.add(item.name);
+  };
+
+  const toggleAll = () => {
+    const available = items.filter((item) => {
+      return !item.clash;
+    });
+    const isAllPicked = available.every((item) => {
+      return picked.has(item.name);
+    });
+
+    for (const item of available) {
+      if (isAllPicked) {
+        picked.delete(item.name);
+      } else {
+        picked.add(item.name);
+      }
+    }
+  };
+
+  const handleKey = (key) => {
+    if (ESCAPE_KEYS.includes(key) || QUIT_KEYS.includes(key)) {
+      return 'cancel';
+    }
+
+    if (ENTER_KEYS.includes(key)) {
+      return 'save';
+    }
+
+    if (UP_KEYS.includes(key)) {
+      cursor = Math.max(0, cursor - 1);
+    }
+
+    if (DOWN_KEYS.includes(key)) {
+      cursor = Math.min(items.length - 1, cursor + 1);
+    }
+
+    if (PICK_KEYS.includes(key) && items[cursor]) {
+      toggle(items[cursor]);
+    }
+
+    if (PICK_ALL_KEYS.includes(key)) {
+      toggleAll();
+    }
+
+    return null;
+  };
+
+  return {
+    rows,
+    handleKey,
+    shareName: share.name,
+    address,
+    picked: () => {
+      return items.filter((item) => {
+        return picked.has(item.name);
+      }).map((item) => {
+        return item.name;
+      });
+    },
+  };
+};
+
 const isFolder = (folder) => {
   try {
     return fs.statSync(folder).isDirectory();
@@ -2255,7 +2401,9 @@ const liveCommand = async () => {
   let pendingForget = null;
   let portInput = null;
   let borrowInput = null;
+  let borrowPicker = null;
   let nearbyNames = null;
+  let nearbyAddresses = new Map();
   let scanPicker = null;
   let scanFolderInput = null;
   let groupPicker = null;
@@ -2421,6 +2569,11 @@ const liveCommand = async () => {
   };
 
   const toggleApp = async (app) => {
+    if (borrowedFromFor(app)) {
+      await giveBackApp(app);
+      return;
+    }
+
     if (app.status === 'stopped') {
       startApp(app);
       return;
@@ -2644,24 +2797,45 @@ const liveCommand = async () => {
     flash(`sharing as ${shareName()}. Teammates press b and pick you, or type ${shareAddresses()[0] ?? 'your address'}`, 'ok');
   };
 
-  const openBorrow = async () => {
-    if (backgroundPid('borrow')) {
-      stopBackground('borrow');
-      await sleep(POLL_MS);
-      await refresh();
-      flash(`gave back ${readLastBorrow()}'s apps`, 'ok');
-      return;
-    }
-
+  const openBorrow = () => {
     borrowInput = readLastBorrow();
     nearbyNames = null;
+
+    nearbyAddresses = new Map();
 
     browseShares().then((names) => {
       nearbyNames = names.filter((name) => {
         return name !== shareName();
       });
       isDirty = true;
+
+      for (const name of nearbyNames) {
+        resolveShare(name).then((address) => {
+          return address ? dns.lookup(address.host, { family: 4 }) : null;
+        }).then((found) => {
+          if (found) {
+            nearbyAddresses.set(name, found.address);
+            isDirty = true;
+          }
+        }).catch(() => {
+          return null;
+        });
+      }
     });
+  };
+
+  const borrowedNames = () => {
+    return routes.filter(isBorrowedRoute).map((route) => {
+      return route.name;
+    });
+  };
+
+  const findBorrowAddress = async (target) => {
+    if (isExplicitAddress(target) || await isHostname(target)) {
+      return parseShareAddress(target);
+    }
+
+    return resolveShare(target);
   };
 
   const confirmBorrow = async () => {
@@ -2674,22 +2848,109 @@ const liveCommand = async () => {
       return;
     }
 
+    flash(`asking ${target} what is running...`);
+
+    const address = await findBorrowAddress(target);
+    const share = address ? await listShare(address).catch(() => {
+      return null;
+    }) : null;
+
+    if (!share) {
+      flash(`could not reach ${target}. Are they sharing (s)?`, 'warn');
+      return;
+    }
+
+    if (share.routes.length === 0) {
+      flash(`${share.name} has nothing running to borrow`, 'warn');
+      return;
+    }
+
     saveLastBorrow(target);
+    message = null;
+    borrowPicker = createBorrowPicker({
+      share,
+      address,
+      borrowedNames: borrowedNames(),
+      localRoutes: routes,
+    });
+  };
+
+  const applyBorrow = async (params) => {
+    const { address, fromName, names } = params;
+
+    const runningPid = backgroundPid('borrow');
+
+    if (runningPid) {
+      stopBackground('borrow');
+      await waitForExit(runningPid);
+    }
+
+    if (names.length === 0) {
+      await refresh();
+      flash(runningPid ? `gave back ${fromName}'s apps` : 'nothing picked', 'ok');
+      return;
+    }
+
+    const addressText = `${address.host}:${address.port}`;
+
+    saveBorrow({
+      address: addressText,
+      fromName,
+    });
     startBackground({
       kind: 'borrow',
       scriptPath: SCRIPT_PATH,
-      args: [target],
+      args: [addressText, ...names],
     });
-    flash(`borrowing from ${target}...`);
+    flash(`borrowing ${names.length} from ${fromName}...`);
     await sleep(BORROW_SETTLE_MS);
     await refresh();
 
     if (!backgroundPid('borrow')) {
-      flash(`could not borrow from ${target}. See ~/.wormhole/borrow.log`, 'warn');
+      flash(`could not borrow from ${fromName}. See ~/.wormhole/borrow.log`, 'warn');
       return;
     }
 
-    flash(`borrowing from ${target}. Press b to give everything back`, 'ok');
+    flash(`borrowing ${names.join(', ')} from ${fromName}`, 'ok');
+  };
+
+  const handleBorrowPickerKey = async (key) => {
+    const action = borrowPicker.handleKey(key);
+
+    if (action === 'cancel') {
+      borrowPicker = null;
+      return;
+    }
+
+    if (action === 'save') {
+      const { address, shareName: fromName } = borrowPicker;
+      const names = borrowPicker.picked();
+
+      borrowPicker = null;
+      await applyBorrow({
+        address,
+        fromName,
+        names,
+      });
+    }
+  };
+
+  const giveBackApp = async (app) => {
+    const remaining = borrowedNames().filter((name) => {
+      return name !== app.name;
+    });
+    const savedAddress = readBorrowAddress();
+
+    if (remaining.length > 0 && !savedAddress) {
+      flash('press b to change what you borrow', 'warn');
+      return;
+    }
+
+    await applyBorrow({
+      address: savedAddress ? parseShareAddress(savedAddress) : null,
+      fromName: borrowedFromFor(app),
+      names: remaining,
+    });
   };
 
   const borrowRows = () => {
@@ -2701,13 +2962,19 @@ const liveCommand = async () => {
       rows.push(`      ${color.dim('nobody is sharing here. On the VPN, type their address (they see it when they press s)')}`);
     }
 
+    const nameWidth = Math.max(0, ...(nearbyNames ?? []).map((name) => {
+      return name.length;
+    }));
+
     for (const name of nearbyNames ?? []) {
       const isPicked = name === borrowInput;
+      const paddedName = name.padEnd(nameWidth);
+      const address = color.dim(nearbyAddresses.get(name) ?? '');
 
-      rows.push(isPicked ? `    ${color.accent('❯')} ${color.bold(name)}` : `      ${name}`);
+      rows.push(isPicked ? `    ${color.accent('❯')} ${color.bold(paddedName)}  ${address}` : `      ${paddedName}  ${address}`);
     }
 
-    rows.push('', `    ${color.dim('your address')}  ${shareAddresses().join(', ') || color.dim('not on a network')}`);
+    rows.push('', `    ${color.dim('you')}  ${shareName()}  ${color.dim(shareAddresses().join(', ') || 'not on a network')}`);
 
     return rows;
   };
@@ -2823,7 +3090,7 @@ const liveCommand = async () => {
   };
 
   const logHint = () => {
-    const hasBody = scanPicker || scanFolderInput !== null || borrowInput !== null || groupPicker || groupNameInput !== null || showHelp;
+    const hasBody = scanPicker || scanFolderInput !== null || borrowInput !== null || borrowPicker || groupPicker || groupNameInput !== null || showHelp;
 
     if (hasBody) {
       return '';
@@ -2990,7 +3257,11 @@ const liveCommand = async () => {
     }
 
     if (borrowInput !== null) {
-      return `  ${color.bold(color.accent("borrow a teammate's stack"))}`;
+      return `  ${color.bold(color.accent("borrow a teammate's stack"))}  ${color.dim('1/2')}`;
+    }
+
+    if (borrowPicker) {
+      return `  ${color.bold(color.accent("borrow a teammate's stack"))}  ${color.dim('2/2')}`;
     }
 
     if (showHelp) {
@@ -3272,6 +3543,10 @@ const liveCommand = async () => {
       return BORROW_FOOTER_KEYS;
     }
 
+    if (borrowPicker) {
+      return BORROW_PICKER_FOOTER_KEYS;
+    }
+
     const row = selectedRow();
 
     if (row?.kind === 'group') {
@@ -3307,6 +3582,10 @@ const liveCommand = async () => {
 
     if (borrowInput !== null) {
       return borrowRows().slice(0, Math.max(0, bodyRows));
+    }
+
+    if (borrowPicker) {
+      return borrowPicker.rows(Math.max(0, bodyRows)).slice(0, Math.max(0, bodyRows));
     }
 
     if (showHelp) {
@@ -3351,7 +3630,7 @@ const liveCommand = async () => {
       keys: footerKeys(),
       width: columns - 1,
     })];
-    const isCollapsed = !showLogs && !scanPicker && scanFolderInput === null && borrowInput === null && !groupPicker && groupNameInput === null && !showHelp;
+    const isCollapsed = !showLogs && !scanPicker && scanFolderInput === null && borrowInput === null && !borrowPicker && !groupPicker && groupNameInput === null && !showHelp;
     const logRoom = isCollapsed ? 0 : LIVE_MIN_LOG_ROWS;
     const stackRoom = rows - footer.length - compactHeader.length - STACK_CHROME_ROWS - logRoom;
     const bodyTop = boxTop({
@@ -3757,13 +4036,18 @@ const liveCommand = async () => {
       return;
     }
 
+    if (borrowPicker) {
+      await handleBorrowPickerKey(key);
+      return;
+    }
+
     if (SHARE_KEYS.includes(key)) {
       toggleShare();
       return;
     }
 
     if (BORROW_KEYS.includes(key)) {
-      await openBorrow();
+      openBorrow();
       return;
     }
 
