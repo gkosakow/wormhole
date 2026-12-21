@@ -19,12 +19,12 @@ Everything else runs as a **service** on its own port.
 Needs Node 20 or later, on macOS or Linux.
 
 ```sh
-npm install -g github:gkosakow/wormhole
+npm install -g https://github.com/gkosakow/wormhole/releases/latest/download/wormhole.tgz
 wormhole install
 exec zsh
 ```
 
-`wormhole install` adds a shell hook so `pnpm dev` goes through wormhole. `wormhole update` pulls the latest version.
+`wormhole install` adds a shell hook so `pnpm dev` goes through wormhole. `wormhole update` installs the latest release.
 
 ## Use it
 

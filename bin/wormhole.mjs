@@ -48,6 +48,7 @@ import {
 } from '../lib/state.mjs';
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
+const RELEASE_URL = 'https://github.com/gkosakow/wormhole/releases/latest/download/wormhole.tgz';
 const POLL_MS = 200;
 const PROXY_WAIT_ATTEMPTS = 30;
 const APP_WAIT_ATTEMPTS = 300;
@@ -4014,25 +4015,11 @@ const forgetCommand = () => {
   say(`forgot ${color.bold(name)}`);
 };
 
-const readRepository = () => {
+const updateFromRelease = () => {
   try {
-    return JSON.parse(fs.readFileSync(path.join(CODE_DIRECTORY, 'package.json'), 'utf8')).repository;
+    execFileSync('npm', ['install', '--global', RELEASE_URL], { stdio: 'inherit' });
   } catch {
-    return null;
-  }
-};
-
-const updateFromNpm = () => {
-  const repository = readRepository();
-
-  if (!repository) {
-    fail('this copy has no repository to update from. Reinstall wormhole.');
-  }
-
-  try {
-    execFileSync('npm', ['install', '--global', repository], { stdio: 'inherit' });
-  } catch {
-    fail(`npm install --global ${repository} failed. Run it yourself to see why.`);
+    fail(`npm install --global ${RELEASE_URL} failed. Run it yourself to see why.`);
   }
 
   execFileSync('wormhole', ['install'], { stdio: 'inherit' });
@@ -4063,7 +4050,7 @@ const updateCommand = () => {
     return;
   }
 
-  updateFromNpm();
+  updateFromRelease();
 };
 
 const uninstallCommand = async () => {
@@ -4447,7 +4434,7 @@ const COMMANDS = [
     name: 'update',
     usage: 'update',
     summary: 'Pull the latest version and refresh the shell hook',
-    details: 'Runs git pull for a cloned copy, or reinstalls from GitHub for an npm-installed one. Run exec zsh afterwards in open terminals.',
+    details: 'Runs git pull for a cloned copy, or installs the latest GitHub release otherwise. Run exec zsh afterwards in open terminals.',
     run: updateCommand,
   },
   {
