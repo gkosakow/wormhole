@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 import { STATUS_PATH, VERSION_HEADER, startProxy } from '../lib/proxy.mjs';
 import { clashFor, describeFolder, devScriptName, isViteScript, nvmNodeBin, nvmrcVersion, readDevScript, readScript, readViteBase, scanFolders } from '../lib/scan.mjs';
-import { SHARE_PORT, backgroundPid, createPairingCode, normalizeCode, readSavedCode, saveCodeFor, readBorrowCode, readShareCode, saveShareCode, browseShares, isExplicitAddress, shareAddresses, listShare, parseShareAddress, readBorrowAddress, readBorrowFrom, readLastBorrow, saveBorrow, relayPort, resolveShare, saveLastBorrow, shareName, startBackground, startShare, stopBackground } from '../lib/share.mjs';
+import { SHARE_PORT, backgroundPid, canReach, createPairingCode, normalizeCode, readSavedCode, saveCodeFor, readBorrowCode, readShareCode, saveShareCode, browseShares, isExplicitAddress, shareAddresses, listShare, parseShareAddress, readBorrowAddress, readBorrowFrom, readLastBorrow, saveBorrow, relayPort, resolveShare, saveLastBorrow, shareName, startBackground, startShare, stopBackground } from '../lib/share.mjs';
 import { SPIRAL_CENTER_ROW, createBanner } from '../lib/spiral.mjs';
 import { buildGroupRows, deleteGroup, groupAction, logNamesFor, readFoldedGroups, readGroups, renameGroup, saveGroup, toggleFold } from '../lib/groups.mjs';
 import { cachedBranch } from '../lib/git.mjs';
@@ -311,6 +311,8 @@ const BORROW_KEYS = ['b'];
 const BORROW_PORT_OFFSET = Number(process.env.WORMHOLE_BORROW_OFFSET ?? 0);
 const BORROWED_DIRECTORY_PREFIX = '/borrowed from ';
 const BORROW_SETTLE_MS = 3000;
+const BORROW_CHECK_MS = 5000;
+const BORROW_MAX_MISSES = 3;
 const SERVICE_PORT_POLL_MS = 1000;
 const FORGET_CONFIRM_MS = 3000;
 const MESSAGE_MS = 4000;
@@ -2529,6 +2531,7 @@ const liveCommand = async () => {
   let pendingBorrow = null;
   let nearbyNames = null;
   let nearbyAddresses = new Map();
+  let nearbyChecking = 0;
   let scanPicker = null;
   let scanFolderInput = null;
   let groupPicker = null;
@@ -2925,6 +2928,18 @@ const liveCommand = async () => {
     flash('sharing. Teammates press b, pick you and type the code from the status box', 'ok');
   };
 
+  const checkNearby = async (name) => {
+    const address = await resolveShare(name);
+
+    if (!address || !(await canReach(address))) {
+      return null;
+    }
+
+    const found = await dns.lookup(address.host, { family: 4 });
+
+    return found.address;
+  };
+
   const openBorrow = () => {
     borrowInput = readLastBorrow();
     nearbyNames = null;
@@ -2932,21 +2947,25 @@ const liveCommand = async () => {
     nearbyAddresses = new Map();
 
     browseShares().then((names) => {
-      nearbyNames = names.filter((name) => {
+      const others = names.filter((name) => {
         return name !== shareName();
       });
+
+      nearbyNames = [];
+      nearbyChecking = others.length;
       isDirty = true;
 
-      for (const name of nearbyNames) {
-        resolveShare(name).then((address) => {
-          return address ? dns.lookup(address.host, { family: 4 }) : null;
-        }).then((found) => {
-          if (found) {
-            nearbyAddresses.set(name, found.address);
-            isDirty = true;
+      for (const name of others) {
+        checkNearby(name).then((ip) => {
+          if (ip) {
+            nearbyNames.push(name);
+            nearbyAddresses.set(name, ip);
           }
         }).catch(() => {
           return null;
+        }).finally(() => {
+          nearbyChecking -= 1;
+          isDirty = true;
         });
       }
     });
@@ -3180,7 +3199,9 @@ const liveCommand = async () => {
   const borrowRows = () => {
     const rows = ['', `    ${color.dim('from')}  ${borrowInput}${color.accent(TYPEWRITER_CURSOR)}`, '', `    ${color.dim('nearby on this wifi')}`];
 
-    if (nearbyNames === null) {
+    const isLooking = nearbyNames === null || (nearbyNames.length === 0 && nearbyChecking > 0);
+
+    if (isLooking) {
       rows.push(`      ${color.dim('looking...')}`);
     } else if (nearbyNames.length === 0) {
       rows.push(`      ${color.dim('nobody is sharing here. On the VPN, type their address (they see it when they press s)')}`);
@@ -5259,6 +5280,17 @@ const borrowCommand = async () => {
 
   process.on('SIGINT', giveBack);
   process.on('SIGTERM', giveBack);
+
+  let misses = 0;
+
+  setInterval(async () => {
+    misses = await canReach(address) ? 0 : misses + 1;
+
+    if (misses >= BORROW_MAX_MISSES) {
+      console.log(`lost ${share.name}, giving everything back`);
+      giveBack();
+    }
+  }, BORROW_CHECK_MS);
 };
 
 const COMMANDS = [
