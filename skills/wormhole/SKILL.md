@@ -19,7 +19,7 @@ wormhole runs the user's local apps and services. Vite apps share one port (defa
 
 | Command | Does | Exit code |
 | --- | --- | --- |
-| `wormhole status --json` | Lists every app: name, kind (`app` or `service`), status (`running`, `starting`, `stopped` or `crashed`), error (the crash line), url, port, pid, folder. Also the proxy state, and `groups`: name, apps, running count | 0 |
+| `wormhole status --json` | Lists every app: name, kind (`app` or `service`), status (`running`, `starting`, `stopped` or `crashed`), error (the crash line), url, port, pid, folder, branch (the folder's git branch, or a short commit when detached). Also the proxy state, and `groups`: name, apps, running count | 0 |
 | `wormhole doctor` | Checks the setup and every app: shell hook, proxy port, folders, node_modules, last crash, clashing paths or ports. Each problem comes with its fix | 0, or 1 when something is broken |
 | `wormhole start <app>` | Starts the app in the background, waits until it's up, prints its URL | 0 when up or already running. 1 with the end of its log when it fails |
 | `wormhole start <group>` | Starts every app in the group at once, waits for all, prints each URL | 0 when all are up. 1 naming the apps that failed |
