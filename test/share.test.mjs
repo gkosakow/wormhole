@@ -148,3 +148,25 @@ test('borrow refuses a share reply with an unsafe share name', () => {
     name: 'ok',
   }), null);
 });
+
+test('share reads a borrow request with the borrower name', () => {
+  assert.deepEqual(parseRequestLine('HELLO gage.hohwart'), {
+    kind: 'hello',
+    name: 'gage.hohwart',
+  });
+  assert.equal(parseRequestLine('HELLO ../evil'), null);
+  assert.equal(parseRequestLine('HELLO '), null);
+});
+
+test('share reads a check-in with the borrowed apps', () => {
+  assert.deepEqual(parseRequestLine('PING abc123 agent-hub,eve'), {
+    kind: 'ping',
+    code: 'abc123',
+    apps: ['agent-hub', 'eve'],
+  });
+  assert.deepEqual(parseRequestLine('PING abc123 '), {
+    kind: 'ping',
+    code: 'abc123',
+    apps: [],
+  });
+});

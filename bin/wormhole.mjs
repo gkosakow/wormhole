@@ -7,11 +7,12 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 import { STATUS_PATH, VERSION_HEADER, startProxy } from '../lib/proxy.mjs';
 import { clashFor, describeFolder, devScriptName, isViteScript, nvmNodeBin, nvmrcVersion, readDevScript, readScript, readViteBase, scanFolders } from '../lib/scan.mjs';
-import { SHARE_PORT, backgroundPid, canReach, createPairingCode, normalizeCode, readSavedCode, saveCodeFor, readBorrowCode, readShareCode, saveShareCode, browseShares, isExplicitAddress, shareAddresses, listShare, parseShareAddress, readBorrowAddress, readBorrowFrom, readLastBorrow, saveBorrow, relayPort, resolveShare, saveLastBorrow, shareName, startBackground, startShare, stopBackground } from '../lib/share.mjs';
+import { SHARE_PORT, answerBorrowRequest, readBorrowStatus, askThroughFiles, askToBorrow, backgroundPid, canReach, pingShare, readBorrowEnded, readBorrowRequests, readShareClients, saveBorrowEnded, saveBorrowStatus, createPairingCode, normalizeCode, readSavedCode, saveCodeFor, readBorrowCode, readShareCode, saveShareCode, browseShares, isExplicitAddress, shareAddresses, listShare, parseShareAddress, readBorrowAddress, readBorrowFrom, readLastBorrow, saveBorrow, relayPort, resolveShare, saveLastBorrow, shareName, startBackground, startShare, stopBackground } from '../lib/share.mjs';
 import { SPIRAL_CENTER_ROW, createBanner } from '../lib/spiral.mjs';
 import { buildGroupRows, deleteGroup, groupAction, logNamesFor, readFoldedGroups, readGroups, renameGroup, saveGroup, toggleFold } from '../lib/groups.mjs';
 import { cachedBranch } from '../lib/git.mjs';
@@ -311,8 +312,8 @@ const BORROW_KEYS = ['b'];
 const BORROW_PORT_OFFSET = Number(process.env.WORMHOLE_BORROW_OFFSET ?? 0);
 const BORROWED_DIRECTORY_PREFIX = '/borrowed from ';
 const BORROW_SETTLE_MS = 3000;
-const BORROW_CHECK_MS = 5000;
-const BORROW_MAX_MISSES = 3;
+const BORROW_CHECK_MS = 2000;
+const BORROW_MAX_MISSES = 2;
 const SERVICE_PORT_POLL_MS = 1000;
 const FORGET_CONFIRM_MS = 3000;
 const MESSAGE_MS = 4000;
@@ -331,8 +332,8 @@ const SCAN_FOOTER_KEYS = [['space enter', 'pick'], ['a', 'all'], ['↓ to the en
 const FOLDER_FOOTER_KEYS = [['enter', 'scan'], ['tab', 'complete'], ['esc', 'cancel']];
 const PORT_FOOTER_KEYS = [['enter', 'save'], ['esc', 'cancel']];
 const BORROW_FOOTER_KEYS = [['↑ ↓', 'pick nearby'], ['enter', 'next'], ['esc', 'cancel']];
-const BORROW_CODE_FOOTER_KEYS = [['enter', 'next'], ['esc', 'cancel']];
-const PAIRING_CODE_INPUT_LENGTH = 6;
+const BORROW_WAITING_FOOTER_KEYS = [['esc', 'stop waiting']];
+const APPROVAL_FOOTER_KEYS = [['↑ ↓', 'choose'], ['enter', 'answer'], ['esc', 'deny']];
 const BORROW_PICKER_FOOTER_KEYS = [['space enter', 'pick'], ['a', 'all'], ['↓ to the end', 'confirm'], ['esc', 'cancel']];
 const GROUP_PICKER_FOOTER_KEYS = [['space enter', 'pick'], ['↓ to the end', 'confirm'], ['n', 'rename'], ['esc', 'cancel']];
 const GROUP_NAME_FOOTER_KEYS = [['enter', 'next'], ['esc', 'cancel']];
@@ -1612,7 +1613,10 @@ const appRowText = (params) => {
   const name = isSelected ? color.bold(paddedName) : paddedName;
   const isCrashed = isStopped && Boolean(app.crash);
   const stoppedMark = isCrashed ? color.red(STATUS_MARKS.crashed) : color.faint(STATUS_MARKS.stopped);
-  const mark = isStopped ? stoppedMark : paintApp(STATUS_MARKS[app.status], colorIndex);
+  const borrowedFrom = borrowedFromFor(app);
+  const isDownThere = Boolean(borrowedFrom) && readBorrowStatus()[app.name] === 'down';
+  const runningMark = isDownThere ? color.faint(STATUS_MARKS.stopped) : paintApp(STATUS_MARKS[app.status], colorIndex);
+  const mark = isStopped ? stoppedMark : runningMark;
   const where = whereFor(app).padEnd(whereWidth);
   const isLiveApp = app.status === 'running' && kindFor(app) === 'app';
   const paintedWhere = isLiveApp ? color.blue(where) : color.dim(where);
@@ -1621,11 +1625,12 @@ const appRowText = (params) => {
     starting: color.yellow('starting…'),
     stopped: isCrashed ? color.red(`crashed: ${app.crash.slice(0, CRASH_ROW_LENGTH)}`) : color.dim('stopped'),
   }[app.status];
+  const shownState = isDownThere ? color.yellow(`stopped on ${borrowedFrom}'s side`) : state;
 
   const paintBranch = borrowedFromFor(app) ? color.accent : color.faint;
   const gitBranch = gitBranchWidth > 0 ? `${paintBranch(gitBranchFor(app).padEnd(gitBranchWidth))}  ` : '';
 
-  return `${mark} ${isStopped ? color.dim(name) : name}  ${kindPill(kindFor(app))}  ${paintedWhere}  ${gitBranch}${state}`;
+  return `${mark} ${isStopped ? color.dim(name) : name}  ${kindPill(kindFor(app))}  ${paintedWhere}  ${gitBranch}${shownState}`;
 };
 
 const stackRows = (params) => {
@@ -1688,6 +1693,12 @@ const shareStateLines = () => {
 
   if (backgroundPid('share')) {
     lines.push(`${color.accent('◉ sharing')}  ${color.dim('as')} ${shareName()}  ${color.dim('on')} ${shareAddresses().join(', ')}  ${color.dim('code')} ${color.bold(readShareCode())}`);
+
+    for (const client of readShareClients()) {
+      const what = client.apps.length > 0 ? client.apps.join(', ') : color.dim('connected, nothing borrowed');
+
+      lines.push(`  ${color.accent('↳')} ${client.name}  ${color.dim('borrowing')} ${what}`);
+    }
   }
 
   if (backgroundPid('borrow')) {
@@ -2511,8 +2522,9 @@ const liveCommand = async () => {
   let portInput = null;
   let borrowInput = null;
   let borrowPicker = null;
-  let borrowCodeInput = null;
-  let pendingBorrow = null;
+  let borrowWaiting = null;
+  let borrowAttempt = 0;
+  let approvalRequest = null;
   let nearbyNames = null;
   let nearbyAddresses = new Map();
   let nearbyChecking = 0;
@@ -2640,12 +2652,15 @@ const liveCommand = async () => {
     const gitBranches = apps.map((app) => {
       return cachedBranch(app.directory);
     });
-    const snapshot = JSON.stringify([routes, apps, gitBranches, groups, folded, probe.state, probe.version, [...starting.keys()], Math.floor(Date.now() / MINUTE_MS)]);
+    const snapshot = JSON.stringify([routes, apps, gitBranches, groups, folded, probe.state, probe.version, [...starting.keys()], Math.floor(Date.now() / MINUTE_MS), readBorrowStatus(), readShareClients()]);
 
     if (snapshot !== lastSnapshot) {
       lastSnapshot = snapshot;
       isDirty = true;
     }
+
+    pollBorrowRequests();
+    pollBorrowEnded();
   };
 
   const startApp = (app) => {
@@ -2969,85 +2984,8 @@ const liveCommand = async () => {
     return resolveShare(target);
   };
 
-  const confirmBorrow = async () => {
-    const target = borrowInput.trim() || (nearbyNames?.length === 1 ? nearbyNames[0] : '');
-
-    borrowInput = null;
-
-    if (!target) {
-      flash('type a name from the nearby list, or an address like 10.0.10.12', 'warn');
-      return;
-    }
-
-    flash(`looking for ${target}...`);
-
-    const address = await findBorrowAddress(target);
-
-    if (!address) {
-      flash(`could not find ${target}. Are they sharing (s)?`, 'warn');
-      return;
-    }
-
-    message = null;
-    saveLastBorrow(target);
-    pendingBorrow = {
-      target,
-      address,
-    };
-    borrowCodeInput = '';
-
-    const savedCode = readSavedCode(target);
-
-    if (savedCode) {
-      borrowCodeInput = savedCode;
-      await confirmBorrowCode({
-        isSaved: true,
-      });
-    }
-  };
-
-  const confirmBorrowCode = async (params = {}) => {
-    const { isSaved = false } = params;
-    const code = normalizeCode(borrowCodeInput);
-    const { target, address } = pendingBorrow;
-
-    flash(`asking ${target} what is running...`);
-
-    let share = null;
-    let problem = null;
-
-    try {
-      share = await listShare({
-        address,
-        code,
-      });
-    } catch (error) {
-      problem = error.message;
-    }
-
-    if (problem === 'wrong pairing code') {
-      borrowCodeInput = '';
-      saveCodeFor({
-        target,
-        code: '',
-      });
-      flash(isSaved ? `${target} has a new code since you last borrowed. Ask them for it` : 'wrong code. Ask them for the code next to ◉ sharing', 'warn');
-      return;
-    }
-
-    if (!share) {
-      borrowCodeInput = null;
-      pendingBorrow = null;
-      flash(problem?.startsWith('too many') ? problem : `could not reach ${target}. Are they sharing (s)?`, 'warn');
-      return;
-    }
-
-    borrowCodeInput = null;
-    pendingBorrow = null;
-    saveCodeFor({
-      target,
-      code,
-    });
+  const openBorrowPicker = (params) => {
+    const { share, address, code } = params;
 
     if (share.routes.length === 0) {
       flash(`${share.name} has nothing running to borrow`, 'warn');
@@ -3062,41 +3000,235 @@ const liveCommand = async () => {
       borrowedNames: borrowedNames(),
       localRoutes: routes,
     });
+    isDirty = true;
   };
 
-  const handleBorrowCodeKey = async (key) => {
+  const setBorrowWaiting = (waiting) => {
+    borrowWaiting = waiting;
+    isDirty = true;
+  };
+
+  const startBorrowFlow = async (target) => {
+    borrowAttempt += 1;
+
+    const attempt = borrowAttempt;
+    const isCurrent = () => {
+      return attempt === borrowAttempt && borrowWaiting !== null;
+    };
+
+    setBorrowWaiting({
+      target,
+      text: `looking for ${target}...`,
+    });
+
+    const address = await findBorrowAddress(target);
+
+    if (!isCurrent()) {
+      return;
+    }
+
+    if (!address) {
+      setBorrowWaiting(null);
+      flash(`could not find ${target}. Are they sharing (s)?`, 'warn');
+      return;
+    }
+
+    saveLastBorrow(target);
+
+    const savedKey = readSavedCode(target);
+
+    if (savedKey) {
+      setBorrowWaiting({
+        target,
+        text: `checking in with ${target}...`,
+      });
+
+      const share = await listShare({
+        address,
+        code: savedKey,
+      }).catch(() => {
+        return null;
+      });
+
+      if (!isCurrent()) {
+        return;
+      }
+
+      if (share) {
+        setBorrowWaiting(null);
+        openBorrowPicker({
+          share,
+          address,
+          code: savedKey,
+        });
+        return;
+      }
+
+      saveCodeFor({
+        target,
+        code: '',
+      });
+    }
+
+    setBorrowWaiting({
+      target,
+      text: `waiting for ${target} to let you in. They see a prompt in their wormhole`,
+    });
+
+    let key = null;
+    let problem = null;
+
+    try {
+      key = await askToBorrow({
+        address,
+        name: shareName(),
+      });
+    } catch (error) {
+      problem = error.code === 'ECONNREFUSED' ? `${target} is not sharing right now` : error.message.replace(address.host, target);
+    }
+
+    if (!isCurrent()) {
+      return;
+    }
+
+    if (!key) {
+      setBorrowWaiting(null);
+      flash(problem, 'warn');
+      return;
+    }
+
+    saveCodeFor({
+      target,
+      code: key,
+    });
+
+    const share = await listShare({
+      address,
+      code: key,
+    }).catch(() => {
+      return null;
+    });
+
+    if (!isCurrent()) {
+      return;
+    }
+
+    setBorrowWaiting(null);
+
+    if (!share) {
+      flash(`could not reach ${target}. Are they sharing (s)?`, 'warn');
+      return;
+    }
+
+    openBorrowPicker({
+      share,
+      address,
+      code: key,
+    });
+  };
+
+  const confirmBorrow = () => {
+    const target = borrowInput.trim() || (nearbyNames?.length === 1 ? nearbyNames[0] : '');
+
+    borrowInput = null;
+
+    if (!target) {
+      flash('type a name from the nearby list, or an address like 10.0.10.12', 'warn');
+      return;
+    }
+
+    startBorrowFlow(target).catch((error) => {
+      setBorrowWaiting(null);
+      flash(error.message, 'warn');
+    });
+  };
+
+  const handleBorrowWaitingKey = (key) => {
     if (ESCAPE_KEYS.includes(key)) {
-      borrowCodeInput = null;
-      pendingBorrow = null;
+      setBorrowWaiting(null);
+      flash('stopped waiting');
+    }
+  };
+
+  const borrowWaitingRows = () => {
+    return [
+      '',
+      `    ${color.dim('from')}  ${borrowWaiting.target}`,
+      '',
+      `    ${color.accent('◌')} ${borrowWaiting.text}`,
+    ];
+  };
+
+  const cleanAddress = (address) => {
+    return String(address ?? '').replace(/^::ffff:/, '');
+  };
+
+  const pollBorrowRequests = () => {
+    const pending = backgroundPid('share') ? readBorrowRequests() : [];
+
+    if (approvalRequest && !pending.some((request) => {
+      return request.id === approvalRequest.id;
+    })) {
+      approvalRequest = null;
+      isDirty = true;
+    }
+
+    if (!approvalRequest && pending.length > 0) {
+      approvalRequest = {
+        ...pending[0],
+        cursor: 0,
+      };
+      isDirty = true;
+    }
+  };
+
+  const answerApproval = (isAllowed) => {
+    answerBorrowRequest({
+      id: approvalRequest.id,
+      isAllowed,
+    });
+    flash(isAllowed ? `let ${approvalRequest.name} in` : `turned ${approvalRequest.name} away`, isAllowed ? 'ok' : 'info');
+    approvalRequest = null;
+  };
+
+  const handleApprovalKey = (key) => {
+    if (ESCAPE_KEYS.includes(key)) {
+      answerApproval(false);
+      return;
+    }
+
+    if (UP_KEYS.includes(key) || DOWN_KEYS.includes(key)) {
+      approvalRequest.cursor = approvalRequest.cursor === 0 ? 1 : 0;
       return;
     }
 
     if (ENTER_KEYS.includes(key)) {
-      await confirmBorrowCode();
-      return;
-    }
-
-    if (BACKSPACE_KEYS.includes(key)) {
-      borrowCodeInput = borrowCodeInput.slice(0, -1);
-      return;
-    }
-
-    if (/^[0-9]$/.test(key) && borrowCodeInput.length < PAIRING_CODE_INPUT_LENGTH) {
-      borrowCodeInput += key;
+      answerApproval(approvalRequest.cursor === 0);
     }
   };
 
-  const borrowCodeRows = () => {
-    const { target, address } = pendingBorrow;
+  const approvalRows = () => {
+    const choice = (label, index) => {
+      return approvalRequest.cursor === index ? `  ${color.accent('▸')} ${color.bold(color.accent(label))}` : `    ${color.dim(label)}`;
+    };
 
     return [
       '',
-      `    ${color.dim('from')}  ${target}  ${color.dim(address.host)}`,
+      `    ${color.bold(approvalRequest.name)} ${color.dim(`(${cleanAddress(approvalRequest.address)})`)} wants to borrow your running apps`,
       '',
-      `    ${color.dim('code')}  ${borrowCodeInput}${color.accent(TYPEWRITER_CURSOR)}`,
+      choice('allow', 0),
+      choice('deny', 1),
       '',
-      `    ${color.dim('ask them for the code next to ◉ sharing in their wormhole')}`,
+      `    ${color.dim('once allowed, they can reach your running apps until you stop sharing')}`,
     ];
+  };
+
+  const pollBorrowEnded = () => {
+    const ended = readBorrowEnded();
+
+    if (ended) {
+      flash(ended.reason, 'warn');
+    }
   };
 
   const applyBorrow = async (params) => {
@@ -3327,7 +3459,7 @@ const liveCommand = async () => {
   };
 
   const logHint = () => {
-    const hasBody = scanPicker || scanFolderInput !== null || borrowInput !== null || borrowCodeInput !== null || borrowPicker || groupPicker || groupNameInput !== null || showHelp;
+    const hasBody = scanPicker || scanFolderInput !== null || borrowInput !== null || borrowWaiting !== null || approvalRequest || borrowPicker || groupPicker || groupNameInput !== null || showHelp;
 
     if (hasBody) {
       return '';
@@ -3497,7 +3629,11 @@ const liveCommand = async () => {
       return `  ${color.bold(color.accent("borrow a teammate's stack"))}  ${color.dim('1/3')}`;
     }
 
-    if (borrowCodeInput !== null) {
+    if (approvalRequest) {
+      return `  ${color.bold(color.accent('borrow request'))}`;
+    }
+
+    if (borrowWaiting !== null) {
       return `  ${color.bold(color.accent("borrow a teammate's stack"))}  ${color.dim('2/3')}`;
     }
 
@@ -3784,8 +3920,12 @@ const liveCommand = async () => {
       return BORROW_FOOTER_KEYS;
     }
 
-    if (borrowCodeInput !== null) {
-      return BORROW_CODE_FOOTER_KEYS;
+    if (approvalRequest) {
+      return APPROVAL_FOOTER_KEYS;
+    }
+
+    if (borrowWaiting !== null) {
+      return BORROW_WAITING_FOOTER_KEYS;
     }
 
     if (borrowPicker) {
@@ -3829,8 +3969,12 @@ const liveCommand = async () => {
       return borrowRows().slice(0, Math.max(0, bodyRows));
     }
 
-    if (borrowCodeInput !== null) {
-      return borrowCodeRows().slice(0, Math.max(0, bodyRows));
+    if (approvalRequest) {
+      return approvalRows().slice(0, Math.max(0, bodyRows));
+    }
+
+    if (borrowWaiting !== null) {
+      return borrowWaitingRows().slice(0, Math.max(0, bodyRows));
     }
 
     if (borrowPicker) {
@@ -3879,7 +4023,7 @@ const liveCommand = async () => {
       keys: footerKeys(),
       width: columns - 1,
     })];
-    const isCollapsed = !showLogs && !scanPicker && scanFolderInput === null && borrowInput === null && borrowCodeInput === null && !borrowPicker && !groupPicker && groupNameInput === null && !showHelp;
+    const isCollapsed = !showLogs && !scanPicker && scanFolderInput === null && borrowInput === null && borrowWaiting === null && !approvalRequest && !borrowPicker && !groupPicker && groupNameInput === null && !showHelp;
     const logRoom = isCollapsed ? 0 : LIVE_MIN_LOG_ROWS;
     const statusLines = [proxyStateText({
       probe,
@@ -4262,6 +4406,11 @@ const liveCommand = async () => {
   const handleKey = async (key) => {
     const app = selectedApp();
 
+    if (approvalRequest) {
+      handleApprovalKey(key);
+      return;
+    }
+
     if (groupNameInput !== null) {
       handleGroupNameKey(key);
       return;
@@ -4292,8 +4441,8 @@ const liveCommand = async () => {
       return;
     }
 
-    if (borrowCodeInput !== null) {
-      await handleBorrowCodeKey(key);
+    if (borrowWaiting !== null) {
+      handleBorrowWaitingKey(key);
       return;
     }
 
@@ -5097,9 +5246,28 @@ const doctorCommand = async () => {
 };
 
 
+const askOnTerminal = (request) => {
+  const { name, address } = request;
+
+  return new Promise((resolve) => {
+    const prompt = readline.createInterface({
+      input: process.stdin,
+      output: process.stdout,
+    });
+
+    prompt.question(`${color.bold(name)} (${String(address).replace(/^::ffff:/, '')}) wants to borrow your running apps. Allow? [y/N] `, (answer) => {
+      prompt.close();
+      resolve(/^y(es)?$/i.test(answer.trim()));
+    });
+  });
+};
+
 const shareCommand = async () => {
   const code = normalizeCode(takeCodeFlag(process.argv.slice(3)).code) || createPairingCode();
-  const { server, advertiser } = await startShare(code);
+  const { server, advertiser } = await startShare({
+    code,
+    onRequest: process.stdin.isTTY ? askOnTerminal : askThroughFiles,
+  });
 
   saveShareCode(code);
   console.log(`${color.accent('sharing')} your stack as ${color.bold(shareName())} on port ${SHARE_PORT}, pairing code ${color.bold(code)}`);
@@ -5108,7 +5276,7 @@ const shareCommand = async () => {
     console.log(`  ${color.dim('or by address:')} wormhole borrow ${address} --code ${code}`);
   }
 
-  console.log(color.dim('  only people with the code can borrow your apps. ctrl-c stops sharing.'));
+  console.log(color.dim('  teammates ask to borrow and you allow them here, or they use the code. ctrl-c stops sharing.'));
 
   const stopSharing = () => {
     advertiser.kill();
@@ -5188,14 +5356,19 @@ const takeCodeFlag = (args) => {
 };
 
 const borrowCommand = async () => {
-  const { code, rest } = takeCodeFlag(process.argv.slice(3));
-  const [target, ...pickedNames] = rest;
+  const flags = takeCodeFlag(process.argv.slice(3));
+  const [target, ...pickedNames] = flags.rest;
+  const address = await findShareAddress(target);
+  let code = flags.code;
 
   if (!code) {
-    fail('ask them for the pairing code shown next to ◉ sharing, then run wormhole borrow <name|address> --code <code>');
+    console.log(color.dim(`asking ${target ?? address.host} to let you in...`));
+    code = await askToBorrow({
+      address,
+      name: shareName(),
+    });
   }
 
-  const address = await findShareAddress(target);
   const share = await listShare({
     address,
     code,
@@ -5213,6 +5386,9 @@ const borrowCommand = async () => {
 
   const localRoutes = readRoutes();
   const borrowedNames = [];
+  const remotePorts = new Map(picked.map((route) => {
+    return [route.name, route.port];
+  }));
 
   for (const route of picked) {
     const localPort = route.port + BORROW_PORT_OFFSET;
@@ -5229,7 +5405,9 @@ const borrowCommand = async () => {
 
     const relay = await relayPort({
       address,
-      remotePort: route.port,
+      remotePortFor: () => {
+        return remotePorts.get(route.name);
+      },
       localPort,
       code,
     });
@@ -5267,14 +5445,51 @@ const borrowCommand = async () => {
 
   let misses = 0;
 
-  setInterval(async () => {
-    misses = await canReach(address) ? 0 : misses + 1;
+  const checkIn = async () => {
+    try {
+      const reply = await pingShare({
+        address,
+        code,
+        apps: borrowedNames,
+      });
+      const status = {};
 
-    if (misses >= BORROW_MAX_MISSES) {
-      console.log(`lost ${share.name}, giving everything back`);
+      for (const name of borrowedNames) {
+        const remote = reply.routes.find((route) => {
+          return route.name === name;
+        });
+
+        status[name] = remote ? 'up' : 'down';
+
+        if (remote) {
+          remotePorts.set(name, remote.port);
+        }
+      }
+
+      misses = 0;
+      saveBorrowStatus(status);
+    } catch (error) {
+      misses += 1;
+
+      if (misses < BORROW_MAX_MISSES) {
+        return;
+      }
+
+      const wasStopped = error.code === 'ECONNREFUSED' || error.code === 'EREVOKED';
+      const reason = wasStopped ? `${share.name} stopped sharing, gave back ${borrowedNames.join(', ')}` : `lost ${share.name}, gave back ${borrowedNames.join(', ')}`;
+
+      console.log(reason);
+
+      if (!process.stdout.isTTY) {
+        saveBorrowEnded(reason);
+      }
+
       giveBack();
     }
-  }, BORROW_CHECK_MS);
+  };
+
+  await checkIn();
+  setInterval(checkIn, BORROW_CHECK_MS);
 };
 
 const COMMANDS = [
@@ -5350,9 +5565,9 @@ const COMMANDS = [
   },
   {
     name: 'borrow',
-    usage: 'borrow [name|address] [app...] --code <code>',
+    usage: 'borrow [name|address] [app...] [--code <code>]',
     summary: "Use a teammate's running apps as if they ran here",
-    details: 'Needs the pairing code the sharer sees next to ◉ sharing. Finds teammates running wormhole share on this network, or takes an address. Their apps show up on your proxy and their services on the same ports here. Name apps to borrow only those. Ctrl-c gives them back.',
+    details: 'Asks the sharer to let you in, or uses --code with the code they see next to ◉ sharing. Finds teammates running wormhole share on this network, or takes an address. Their apps show up on your proxy and their services on the same ports here. Name apps to borrow only those. Ctrl-c gives them back.',
     run: borrowCommand,
   },
   {
