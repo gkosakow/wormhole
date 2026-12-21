@@ -5,15 +5,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-process.env.WORMHOLE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'wormhole-stacks-'));
+process.env.WORMHOLE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'wormhole-groups-'));
 
-const { buildStackRows, deleteStack, readFoldedStacks, readStacks, renameStack, saveStack, toggleFold } = await import('../lib/stacks.mjs');
+const { buildGroupRows, deleteGroup, readFoldedGroups, readGroups, renameGroup, saveGroup, toggleFold } = await import('../lib/groups.mjs');
 
 const APP_NAMES = ['web', 'api', 'worker'];
 
 const reset = () => {
-  for (const stack of readStacks()) {
-    deleteStack(stack.name);
+  for (const group of readGroups()) {
+    deleteGroup(group.name);
   }
 };
 
@@ -26,8 +26,8 @@ const listItem = (name, status = 'stopped') => {
 };
 
 const describeRow = (row) => {
-  if (row.kind === 'stack') {
-    return `stack ${row.name} ${row.runningCount}`;
+  if (row.kind === 'group') {
+    return `group ${row.name} ${row.runningCount}`;
   }
 
   if (row.kind === 'loose') {
@@ -37,15 +37,15 @@ const describeRow = (row) => {
   return `app ${row.app.name}${row.isLast ? ' last' : ''}`;
 };
 
-test('saves and reads a stack', () => {
+test('saves and reads a group', () => {
   reset();
-  saveStack({
+  saveGroup({
     name: 'shop',
     apps: ['web', 'api'],
     appNames: APP_NAMES,
   });
 
-  assert.deepEqual(readStacks(), [
+  assert.deepEqual(readGroups(), [
     {
       name: 'shop',
       apps: ['web', 'api'],
@@ -53,11 +53,11 @@ test('saves and reads a stack', () => {
   ]);
 });
 
-test('refuses a stack named like an app', () => {
+test('refuses a group named like an app', () => {
   reset();
 
   assert.throws(() => {
-    saveStack({
+    saveGroup({
       name: 'web',
       apps: ['api'],
       appNames: APP_NAMES,
@@ -65,61 +65,61 @@ test('refuses a stack named like an app', () => {
   }, /web is an app name/);
 });
 
-test('drops unregistered members and deletes empty stacks', () => {
+test('drops unregistered members and deletes empty groups', () => {
   reset();
-  saveStack({
+  saveGroup({
     name: 'shop',
     apps: ['web', 'gone'],
     appNames: APP_NAMES,
   });
 
-  assert.deepEqual(readStacks()[0].apps, ['web']);
+  assert.deepEqual(readGroups()[0].apps, ['web']);
 
-  saveStack({
+  saveGroup({
     name: 'shop',
     apps: [],
     appNames: APP_NAMES,
   });
 
-  assert.deepEqual(readStacks(), []);
+  assert.deepEqual(readGroups(), []);
 });
 
-test('renames a stack and keeps its fold', () => {
+test('renames a group and keeps its fold', () => {
   reset();
-  saveStack({
+  saveGroup({
     name: 'shop',
     apps: ['web'],
     appNames: APP_NAMES,
   });
   toggleFold('shop');
-  renameStack({
+  renameGroup({
     from: 'shop',
     to: 'store',
     appNames: APP_NAMES,
   });
 
-  assert.deepEqual(readStacks().map((stack) => {
-    return stack.name;
+  assert.deepEqual(readGroups().map((group) => {
+    return group.name;
   }), ['store']);
-  assert.deepEqual(readFoldedStacks(), ['store']);
+  assert.deepEqual(readFoldedGroups(), ['store']);
 });
 
-test('builds a flat list when there are no stacks', () => {
-  const rows = buildStackRows({
+test('builds a flat list when there are no groups', () => {
+  const rows = buildGroupRows({
     list: [listItem('api'), listItem('web')],
-    stacks: [],
+    groups: [],
     folded: [],
   });
 
   assert.deepEqual(rows.map((row) => {
-    return `${row.kind} ${row.app.name} ${row.stackName}`;
+    return `${row.kind} ${row.app.name} ${row.groupName}`;
   }), ['app api null', 'app web null']);
 });
 
 test('nests members, repeats shared apps, lists the rest flat', () => {
-  const rows = buildStackRows({
+  const rows = buildGroupRows({
     list: [listItem('x', 'running'), listItem('y'), listItem('z')],
-    stacks: [
+    groups: [
       {
         name: 'a',
         apps: ['x', 'y'],
@@ -132,14 +132,14 @@ test('nests members, repeats shared apps, lists the rest flat', () => {
     folded: [],
   });
 
-  assert.deepEqual(rows.map(describeRow), ['stack a 1', 'app x', 'app y last', 'stack b 0', 'app y last', 'app z']);
-  assert.equal(rows.at(-1).stackName, null);
+  assert.deepEqual(rows.map(describeRow), ['group a 1', 'app x', 'app y last', 'group b 0', 'app y last', 'app z']);
+  assert.equal(rows.at(-1).groupName, null);
 });
 
-test('folds a stack to its header', () => {
-  const rows = buildStackRows({
+test('folds a group to its header', () => {
+  const rows = buildGroupRows({
     list: [listItem('x'), listItem('y')],
-    stacks: [
+    groups: [
       {
         name: 'a',
         apps: ['x', 'y'],
@@ -148,7 +148,7 @@ test('folds a stack to its header', () => {
     folded: ['a'],
   });
 
-  assert.deepEqual(rows.map(describeRow), ['stack a 0']);
+  assert.deepEqual(rows.map(describeRow), ['group a 0']);
   assert.equal(rows[0].isFolded, true);
   assert.equal(rows[0].members.length, 2);
 });
@@ -158,7 +158,7 @@ const UNUSED_PORT = '39127';
 const WORKER_START_LIMIT_MS = 15 * 1000;
 
 const makeHome = () => {
-  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wormhole-stack-cli-')));
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wormhole-group-cli-')));
 
   fs.mkdirSync(path.join(home, 'apps'));
 
@@ -190,57 +190,57 @@ const runCli = (params) => {
   };
 };
 
-test('defines and lists a stack from the command line', () => {
+test('defines and lists a group from the command line', () => {
   const home = makeHome();
 
   assert.equal(runCli({
     home,
-    args: ['stack', 'shop', 'web', 'api'],
+    args: ['group', 'shop', 'web', 'api'],
   }).code, 0);
 
   const listed = runCli({
     home,
-    args: ['stack'],
+    args: ['group'],
   });
 
   assert.match(listed.output, /shop/);
   assert.match(listed.output, /web, api/);
 });
 
-test('refuses unknown stack members', () => {
+test('refuses unknown group members', () => {
   const result = runCli({
     home: makeHome(),
-    args: ['stack', 'shop', 'nope'],
+    args: ['group', 'shop', 'nope'],
   });
 
   assert.notEqual(result.code, 0);
   assert.match(result.output, /nope/);
 });
 
-test('deletes a stack from the command line', () => {
+test('deletes a group from the command line', () => {
   const home = makeHome();
 
   runCli({
     home,
-    args: ['stack', 'shop', 'web'],
+    args: ['group', 'shop', 'web'],
   });
   runCli({
     home,
-    args: ['stack', 'shop', '--delete'],
+    args: ['group', 'shop', '--delete'],
   });
 
   assert.match(runCli({
     home,
-    args: ['stack'],
-  }).output, /no stacks/);
+    args: ['group'],
+  }).output, /no groups/);
 });
 
-test('lists stacks in status json', () => {
+test('lists groups in status json', () => {
   const home = makeHome();
 
   runCli({
     home,
-    args: ['stack', 'shop', 'web', 'api'],
+    args: ['group', 'shop', 'web', 'api'],
   });
 
   const status = JSON.parse(runCli({
@@ -248,7 +248,7 @@ test('lists stacks in status json', () => {
     args: ['status', '--json'],
   }).output);
 
-  assert.deepEqual(status.stacks, [
+  assert.deepEqual(status.groups, [
     {
       name: 'shop',
       apps: ['web', 'api'],
@@ -257,12 +257,12 @@ test('lists stacks in status json', () => {
   ]);
 });
 
-test('stopping a stack with nothing running says so and succeeds', () => {
+test('stopping a group with nothing running says so and succeeds', () => {
   const home = makeHome();
 
   runCli({
     home,
-    args: ['stack', 'shop', 'web', 'api'],
+    args: ['group', 'shop', 'web', 'api'],
   });
 
   const result = runCli({
@@ -274,7 +274,7 @@ test('stopping a stack with nothing running says so and succeeds', () => {
   assert.match(result.output, /shop: nothing running/);
 });
 
-test('starting a stack names the member that failed and exits non-zero', () => {
+test('starting a group names the member that failed and exits non-zero', () => {
   const home = makeHome();
 
   fs.writeFileSync(path.join(home, 'code', 'web', 'package.json'), JSON.stringify({
@@ -284,7 +284,7 @@ test('starting a stack names the member that failed and exits non-zero', () => {
   }));
   runCli({
     home,
-    args: ['stack', 'shop', 'web'],
+    args: ['group', 'shop', 'web'],
   });
 
   const result = runCli({
@@ -301,23 +301,23 @@ test('starting a stack names the member that failed and exits non-zero', () => {
   assert.match(result.output, /shop: web did not start/);
 });
 
-test('forgetting an app takes it out of its stacks and deletes stacks left empty', async () => {
+test('forgetting an app takes it out of its groups and deletes groups left empty', async () => {
   const { removeApp } = await import('../lib/state.mjs');
 
   reset();
-  saveStack({
+  saveGroup({
     name: 'shop',
     apps: ['web', 'api'],
     appNames: APP_NAMES,
   });
-  saveStack({
+  saveGroup({
     name: 'solo',
     apps: ['web'],
     appNames: APP_NAMES,
   });
   removeApp('web');
 
-  assert.deepEqual(readStacks(), [
+  assert.deepEqual(readGroups(), [
     {
       name: 'shop',
       apps: ['api'],
@@ -325,13 +325,13 @@ test('forgetting an app takes it out of its stacks and deletes stacks left empty
   ]);
 });
 
-test('refuses an empty or flag-like stack name', () => {
+test('refuses an empty or flag-like group name', () => {
   const home = makeHome();
 
   for (const name of ['', '-x']) {
     const result = runCli({
       home,
-      args: ['stack', name, 'web'],
+      args: ['group', name, 'web'],
     });
 
     assert.notEqual(result.code, 0);
@@ -339,11 +339,11 @@ test('refuses an empty or flag-like stack name', () => {
 
   assert.match(runCli({
     home,
-    args: ['stack'],
-  }).output, /no stacks/);
+    args: ['group'],
+  }).output, /no groups/);
 });
 
-test('starting a stack counts a running worker with no port as up', () => {
+test('starting a group counts a running worker with no port as up', () => {
   const home = makeHome();
 
   fs.writeFileSync(path.join(home, 'code', 'web', 'package.json'), JSON.stringify({
@@ -353,7 +353,7 @@ test('starting a stack counts a running worker with no port as up', () => {
   }));
   runCli({
     home,
-    args: ['stack', 'shop', 'web'],
+    args: ['group', 'shop', 'web'],
   });
 
   const startedAt = Date.now();

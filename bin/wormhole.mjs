@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { STATUS_PATH, VERSION_HEADER, startProxy } from '../lib/proxy.mjs';
 import { clashFor, describeFolder, devScriptName, isViteScript, nvmNodeBin, nvmrcVersion, readDevScript, readScript, readViteBase, scanFolders } from '../lib/scan.mjs';
 import { SPIRAL_CENTER_ROW, createBanner } from '../lib/spiral.mjs';
-import { buildStackRows, deleteStack, readFoldedStacks, readStacks, renameStack, saveStack, toggleFold } from '../lib/stacks.mjs';
+import { buildGroupRows, deleteGroup, readFoldedGroups, readGroups, renameGroup, saveGroup, toggleFold } from '../lib/groups.mjs';
 import { appRgb, createLogReader, fitToWidth, followAppLogs, padToWidth, paintApp, prefixFor, wrapToWidth } from '../lib/watch.mjs';
 import {
   APP_LOGS_DIRECTORY,
@@ -297,8 +297,8 @@ const PORT_KEYS = ['p'];
 const SCAN_KEYS = ['a'];
 const PICK_KEYS = [' '];
 const PICK_ALL_KEYS = ['a', 'A'];
-const EDIT_STACK_KEYS = ['e'];
-const NEW_STACK_KEYS = ['n'];
+const EDIT_GROUP_KEYS = ['e'];
+const NEW_GROUP_KEYS = ['n'];
 const BACKSPACE_KEYS = ['\x7f', '\b'];
 const MAX_PORT_DIGITS = 5;
 const SERVICE_PORT_POLL_MS = 1000;
@@ -313,12 +313,12 @@ const LIVE_LOG_BACKLOG_LINES = 50;
 const LIVE_LOG_BUFFER_LINES = 1000;
 const LIVE_LOG_PREFIX_EXTRA = 6;
 const LIVE_LOG_ENTRY_MAX_ROWS = 5;
-const FOOTER_KEYS = [['enter', 'start/stop'], ['o', 'open'], ['r', 'restart'], ['a', 'add'], ['n', 'new stack'], ['tab', 'logs'], ['?', 'more'], ['q', 'quit']];
+const FOOTER_KEYS = [['enter', 'start/stop'], ['o', 'open'], ['r', 'restart'], ['a', 'add'], ['n', 'new group'], ['tab', 'logs'], ['?', 'more'], ['q', 'quit']];
 const SCAN_FOOTER_KEYS = [['space', 'pick'], ['a', 'all'], ['enter', 'add'], ['esc', 'cancel']];
 const FOLDER_FOOTER_KEYS = [['enter', 'scan'], ['tab', 'complete'], ['esc', 'cancel']];
 const PORT_FOOTER_KEYS = [['enter', 'save'], ['esc', 'cancel']];
-const STACK_PICKER_FOOTER_KEYS = [['space', 'pick'], ['enter', 'save'], ['n', 'rename'], ['esc', 'cancel']];
-const STACK_NAME_FOOTER_KEYS = [['enter', 'next'], ['esc', 'cancel']];
+const GROUP_PICKER_FOOTER_KEYS = [['space', 'pick'], ['enter', 'save'], ['n', 'rename'], ['esc', 'cancel']];
+const GROUP_NAME_FOOTER_KEYS = [['enter', 'next'], ['esc', 'cancel']];
 const PILL_WIDTH = 9;
 const FOOTER_INDENT = '  ';
 const FOOTER_SEPARATOR = '   ';
@@ -1173,12 +1173,12 @@ const statusJson = (params) => {
         directory: app.directory,
       };
     }),
-    stacks: readStacks().map((stack) => {
+    groups: readGroups().map((group) => {
       return {
-        name: stack.name,
-        apps: stack.apps,
+        name: group.name,
+        apps: group.apps,
         running: list.filter((app) => {
-          return stack.apps.includes(app.name) && app.status === 'running';
+          return group.apps.includes(app.name) && app.status === 'running';
         }).length,
       };
     }),
@@ -1205,9 +1205,9 @@ const showStatus = async () => {
     return listed.status === 'running';
   }).length;
   const rows = list.length > 0 ? stackRows({
-    rows: buildStackRows({
+    rows: buildGroupRows({
       list,
-      stacks: readStacks(),
+      groups: readGroups(),
       folded: [],
     }),
     list,
@@ -1311,7 +1311,7 @@ const startOne = async (name) => {
   fail(`${name} is still starting after ${START_TIMEOUT_MS / 1000}s. Check wormhole logs ${name}, or stop it with wormhole stop ${name}`);
 };
 
-const findStack = (name) => {
+const findGroup = (name) => {
   const isApp = readApps().some((app) => {
     return app.name === name;
   });
@@ -1320,24 +1320,24 @@ const findStack = (name) => {
     return undefined;
   }
 
-  return readStacks().find((stack) => {
-    return stack.name === name;
+  return readGroups().find((group) => {
+    return group.name === name;
   });
 };
 
-const stackMembers = (stack) => {
+const groupMembers = (group) => {
   const apps = readApps();
 
-  return stack.apps.map((name) => {
+  return group.apps.map((name) => {
     return apps.find((app) => {
       return app.name === name;
     });
   }).filter(Boolean);
 };
 
-const startStack = async (stack) => {
+const startGroup = async (group) => {
   const routes = readRoutes();
-  const waits = stackMembers(stack).map((app) => {
+  const waits = groupMembers(group).map((app) => {
     const running = routes.find((route) => {
       return route.name === app.name;
     });
@@ -1380,15 +1380,15 @@ const startStack = async (stack) => {
   }
 
   if (failed.length > 0) {
-    fail(`${stack.name}: ${failed.join(', ')} did not start. See wormhole logs <app>`);
+    fail(`${group.name}: ${failed.join(', ')} did not start. See wormhole logs <app>`);
   }
 
-  say(`${color.bold(stack.name)} is up (${results.length} apps)`);
+  say(`${color.bold(group.name)} is up (${results.length} apps)`);
 };
 
-const stopStackRoutes = async (stack) => {
+const stopGroupRoutes = async (group) => {
   const routes = readRoutes().filter((route) => {
-    return stack.apps.includes(route.name);
+    return group.apps.includes(route.name);
   });
 
   for (const route of routes) {
@@ -1402,15 +1402,15 @@ const stopStackRoutes = async (stack) => {
   return routes;
 };
 
-const stopStack = async (stack) => {
-  const stopped = await stopStackRoutes(stack);
+const stopGroup = async (group) => {
+  const stopped = await stopGroupRoutes(group);
 
   if (stopped.length === 0) {
-    say(`${stack.name}: nothing running`);
+    say(`${group.name}: nothing running`);
     return;
   }
 
-  say(`stopped ${color.bold(stack.name)}: ${stopped.map((route) => {
+  say(`stopped ${color.bold(group.name)}: ${stopped.map((route) => {
     return route.name;
   }).join(', ')}`);
 };
@@ -1419,63 +1419,63 @@ const startCommand = async () => {
   const [name] = commandArgs;
 
   if (!name) {
-    fail('which app or stack? Usage: wormhole start <app|stack>');
+    fail('which app or group? Usage: wormhole start <app|group>');
   }
 
-  const stack = findStack(name);
+  const group = findGroup(name);
 
-  if (stack) {
-    await startStack(stack);
+  if (group) {
+    await startGroup(group);
     return;
   }
 
   await startOne(name);
 };
 
-const printStack = (stack) => {
-  console.log(`  ${color.bold(stack.name)}  ${stack.apps.join(', ')}`);
+const printGroup = (group) => {
+  console.log(`  ${color.bold(group.name)}  ${group.apps.join(', ')}`);
 };
 
-const stackCommand = () => {
+const groupCommand = () => {
   const [name, ...rest] = commandArgs;
-  const stacks = readStacks();
+  const groups = readGroups();
 
   if (name === undefined) {
-    if (stacks.length === 0) {
-      say('no stacks yet. Make one with wormhole stack <name> <app...>');
+    if (groups.length === 0) {
+      say('no groups yet. Make one with wormhole group <name> <app...>');
       return;
     }
 
-    stacks.forEach(printStack);
+    groups.forEach(printGroup);
     return;
   }
 
-  const existing = stacks.find((stack) => {
-    return stack.name === name;
+  const existing = groups.find((group) => {
+    return group.name === name;
   });
 
   if (rest.includes('--delete')) {
     if (!existing) {
-      fail(`no stack named ${name}`);
+      fail(`no group named ${name}`);
     }
 
-    deleteStack(name);
-    say(`deleted stack ${color.bold(name)}. Its apps stay`);
+    deleteGroup(name);
+    say(`deleted group ${color.bold(name)}. Its apps stay`);
     return;
   }
 
   const isBadName = !name.trim() || name.startsWith('-');
 
   if (isBadName) {
-    fail('a stack name must not be empty or start with -');
+    fail('a group name must not be empty or start with -');
   }
 
   if (rest.length === 0) {
     if (!existing) {
-      fail(`no stack named ${name}. Make it with wormhole stack ${name} <app...>`);
+      fail(`no group named ${name}. Make it with wormhole group ${name} <app...>`);
     }
 
-    printStack(existing);
+    printGroup(existing);
     return;
   }
 
@@ -1490,12 +1490,12 @@ const stackCommand = () => {
     fail(`no app named ${unknown.join(', ')}. See wormhole status`);
   }
 
-  saveStack({
+  saveGroup({
     name,
     apps: rest,
     appNames,
   });
-  say(`${existing ? 'updated' : 'made'} stack ${color.bold(name)}: ${rest.join(', ')}`);
+  say(`${existing ? 'updated' : 'made'} group ${color.bold(name)}: ${rest.join(', ')}`);
 };
 
 const kindPill = (kind) => {
@@ -1546,10 +1546,10 @@ const kindFor = (app) => {
   return describe(app)?.kind ?? 'app';
 };
 
-const stackHeader = (row) => {
+const groupHeader = (row) => {
   const fold = color.accent(row.isFolded ? '▸' : '▾');
   const isUp = row.runningCount > 0;
-  const mark = isUp ? color.green(STACK_MARKS.up) : color.faint(STACK_MARKS.stopped);
+  const mark = isUp ? color.green(GROUP_MARKS.up) : color.faint(GROUP_MARKS.stopped);
   const appWord = row.members.length === 1 ? 'app' : 'apps';
   const summary = isUp ? color.green(`${row.runningCount}/${row.members.length} up`) : color.dim(`stopped  ·  ${row.members.length} ${appWord}`);
 
@@ -1602,7 +1602,7 @@ const stackRows = (params) => {
     return whereFor(app).length;
   }));
   const hasNested = rows.some((row) => {
-    return row.kind === 'app' && row.stackName !== null;
+    return row.kind === 'app' && row.groupName !== null;
   });
   const flatNameWidth = hasNested ? nameWidth + TREE_BRANCH_WIDTH : nameWidth;
 
@@ -1612,11 +1612,11 @@ const stackRows = (params) => {
     const number = String(index + 1).padStart(String(rows.length).length);
     const lead = `  ${pointer} ${color.dim(number)} `;
 
-    if (row.kind === 'stack') {
-      return `${lead}${stackHeader(row)}`;
+    if (row.kind === 'group') {
+      return `${lead}${groupHeader(row)}`;
     }
 
-    const branch = row.stackName === null ? '' : `  ${color.faint(row.isLast ? '└' : '├')} `;
+    const branch = row.groupName === null ? '' : `  ${color.faint(row.isLast ? '└' : '├')} `;
 
     return `${lead}${branch}${appRowText({
       app: row.app,
@@ -1624,7 +1624,7 @@ const stackRows = (params) => {
         return listed.name === row.app.name;
       }),
       isSelected,
-      nameWidth: row.stackName === null ? flatNameWidth : nameWidth,
+      nameWidth: row.groupName === null ? flatNameWidth : nameWidth,
       whereWidth,
     })}`;
   });
@@ -1657,7 +1657,7 @@ const proxyStateLine = (params) => {
 
 const TREE_BRANCH_WIDTH = 4;
 
-const STACK_MARKS = {
+const GROUP_MARKS = {
   up: '◆',
   stopped: '◇',
 };
@@ -1672,13 +1672,13 @@ const STATUS_MARKS = {
 const HELP_LINES = [
   ['↑ ↓  or  k j', 'select an app'],
   ['1 to 9', 'jump to an app'],
-  ['enter', 'start or stop the selected app, or every app in a stack'],
-  ['r', 'restart the selected app or stack'],
+  ['enter', 'start or stop the selected app, or every app in a group'],
+  ['r', 'restart the selected app or group'],
   ['o', 'open the selected app in the browser'],
-  ['x  then  x', 'forget the selected app (it must be stopped) or stack'],
-  ['space', 'fold or unfold the selected stack'],
-  ['e', 'pick the apps in the selected stack'],
-  ['n', 'make a new stack'],
+  ['x  then  x', 'forget the selected app (it must be stopped) or group'],
+  ['space', 'fold or unfold the selected group'],
+  ['e', 'pick the apps in the selected group'],
+  ['n', 'make a new group'],
   ['a', 'find apps and services in a folder and pick some to add'],
   ['tab', 'logs for every app, or only the selected one'],
   ['←  →', 'scroll logs one line back or forward'],
@@ -1947,7 +1947,7 @@ const createScanPicker = (params) => {
   };
 };
 
-const createStackPicker = (params) => {
+const createGroupPicker = (params) => {
   const { name, members, apps } = params;
 
   const picked = new Set(members);
@@ -1985,7 +1985,7 @@ const createStackPicker = (params) => {
       return 'save';
     }
 
-    if (NEW_STACK_KEYS.includes(key)) {
+    if (NEW_GROUP_KEYS.includes(key)) {
       return 'rename';
     }
 
@@ -2203,8 +2203,8 @@ const liveCommand = async () => {
   let liveness = null;
   let routes = readRoutes();
   let apps = readApps();
-  let stacks = readStacks();
-  let folded = readFoldedStacks();
+  let groups = readGroups();
+  let folded = readFoldedGroups();
   let probe = await probeProxy();
   let selectedIndex = 0;
   let showLogs = true;
@@ -2215,9 +2215,9 @@ const liveCommand = async () => {
   let portInput = null;
   let scanPicker = null;
   let scanFolderInput = null;
-  let stackPicker = null;
-  let stackOriginalName = null;
-  let stackNameInput = null;
+  let groupPicker = null;
+  let groupOriginalName = null;
+  let groupNameInput = null;
   const starting = new Map();
   const logBuffer = [];
   let keyQueue = Promise.resolve();
@@ -2255,9 +2255,9 @@ const liveCommand = async () => {
   };
 
   const treeRows = () => {
-    return buildStackRows({
+    return buildGroupRows({
       list: appList(),
-      stacks,
+      groups,
       folded,
     });
   };
@@ -2289,8 +2289,8 @@ const liveCommand = async () => {
 
     routes = readRoutes();
     apps = readApps();
-    stacks = readStacks();
-    folded = readFoldedStacks();
+    groups = readGroups();
+    folded = readFoldedGroups();
 
     if (shouldProbe || routes.length !== routeCount) {
       probe = await probeProxy();
@@ -2320,7 +2320,7 @@ const liveCommand = async () => {
       }
     }
 
-    const snapshot = JSON.stringify([routes, apps, stacks, folded, probe.state, probe.version, [...starting.keys()], Math.floor(Date.now() / MINUTE_MS)]);
+    const snapshot = JSON.stringify([routes, apps, groups, folded, probe.state, probe.version, [...starting.keys()], Math.floor(Date.now() / MINUTE_MS)]);
 
     if (snapshot !== lastSnapshot) {
       lastSnapshot = snapshot;
@@ -2417,7 +2417,7 @@ const liveCommand = async () => {
     flash(`forgot ${app.name}. Running pnpm dev in its folder adds it back`, 'ok');
   };
 
-  const toggleStack = async (row) => {
+  const toggleGroup = async (row) => {
     if (row.runningCount > 0) {
       for (const member of row.members) {
         if (member.status !== 'stopped') {
@@ -2436,7 +2436,7 @@ const liveCommand = async () => {
     flash(`starting ${row.name} (${row.members.length} ${row.members.length === 1 ? 'app' : 'apps'})...`);
   };
 
-  const restartStack = async (row) => {
+  const restartGroup = async (row) => {
     for (const member of row.members) {
       if (member.status !== 'stopped') {
         await stopApp(member);
@@ -2450,7 +2450,7 @@ const liveCommand = async () => {
     flash(`restarting ${row.name}...`);
   };
 
-  const openStack = (row) => {
+  const openGroup = (row) => {
     const firstApp = row.members.find((member) => {
       return member.status === 'running' && kindFor(member) === 'app';
     });
@@ -2463,8 +2463,8 @@ const liveCommand = async () => {
     openApp(firstApp);
   };
 
-  const forgetStack = (row) => {
-    const confirmKey = `stack:${row.name}`;
+  const forgetGroup = (row) => {
+    const confirmKey = `group:${row.name}`;
     const isConfirmed = pendingForget?.name === confirmKey && Date.now() < pendingForget.until;
 
     if (!isConfirmed) {
@@ -2472,24 +2472,24 @@ const liveCommand = async () => {
         name: confirmKey,
         until: Date.now() + FORGET_CONFIRM_MS,
       };
-      flash(`press x again to forget stack ${row.name}`, 'warn');
+      flash(`press x again to forget group ${row.name}`, 'warn');
       return;
     }
 
     pendingForget = null;
-    deleteStack(row.name);
-    stacks = readStacks();
-    folded = readFoldedStacks();
-    flash(`forgot stack ${row.name}. Its apps stay`, 'ok');
+    deleteGroup(row.name);
+    groups = readGroups();
+    folded = readFoldedGroups();
+    flash(`forgot group ${row.name}. Its apps stay`, 'ok');
   };
 
   const foldRow = (row) => {
     toggleFold(row.name);
-    folded = readFoldedStacks();
+    folded = readFoldedGroups();
     isDirty = true;
   };
 
-  const handleStackKey = async (params) => {
+  const handleGroupKey = async (params) => {
     const { key, row } = params;
 
     if (PICK_KEYS.includes(key)) {
@@ -2498,22 +2498,22 @@ const liveCommand = async () => {
     }
 
     if (ENTER_KEYS.includes(key)) {
-      await toggleStack(row);
+      await toggleGroup(row);
       return;
     }
 
     if (RESTART_APP_KEYS.includes(key)) {
-      await restartStack(row);
+      await restartGroup(row);
       return;
     }
 
     if (OPEN_APP_KEYS.includes(key)) {
-      openStack(row);
+      openGroup(row);
       return;
     }
 
     if (FORGET_KEYS.includes(key)) {
-      forgetStack(row);
+      forgetGroup(row);
     }
   };
 
@@ -2641,7 +2641,7 @@ const liveCommand = async () => {
   };
 
   const logHint = () => {
-    const hasBody = scanPicker || scanFolderInput !== null || stackPicker || stackNameInput !== null || showHelp;
+    const hasBody = scanPicker || scanFolderInput !== null || groupPicker || groupNameInput !== null || showHelp;
 
     if (hasBody) {
       return '';
@@ -2791,12 +2791,12 @@ const liveCommand = async () => {
   };
 
   const bodyTitle = (app) => {
-    if (stackNameInput !== null) {
-      return `  ${color.bold(color.accent('stack name'))}`;
+    if (groupNameInput !== null) {
+      return `  ${color.bold(color.accent('group name'))}`;
     }
 
-    if (stackPicker) {
-      return `  ${color.bold(color.accent('edit stack'))} ${color.bold(stackPicker.name())}`;
+    if (groupPicker) {
+      return `  ${color.bold(color.accent('edit group'))} ${color.bold(groupPicker.name())}`;
     }
 
     if (scanPicker) {
@@ -3062,12 +3062,12 @@ const liveCommand = async () => {
   };
 
   const footerKeys = () => {
-    if (stackNameInput !== null) {
-      return STACK_NAME_FOOTER_KEYS;
+    if (groupNameInput !== null) {
+      return GROUP_NAME_FOOTER_KEYS;
     }
 
-    if (stackPicker) {
-      return STACK_PICKER_FOOTER_KEYS;
+    if (groupPicker) {
+      return GROUP_PICKER_FOOTER_KEYS;
     }
 
     if (scanPicker) {
@@ -3084,8 +3084,8 @@ const liveCommand = async () => {
 
     const row = selectedRow();
 
-    if (row?.kind === 'stack') {
-      return [['enter', row.runningCount > 0 ? 'stop stack' : 'start stack'], ['space', 'fold'], ['r', 'restart all'], ['e', 'edit apps'], ['x x', 'forget'], ['?', 'more'], ['q', 'quit']];
+    if (row?.kind === 'group') {
+      return [['enter', row.runningCount > 0 ? 'stop group' : 'start group'], ['space', 'fold'], ['r', 'restart all'], ['e', 'edit apps'], ['x x', 'forget'], ['?', 'more'], ['q', 'quit']];
     }
 
     return FOOTER_KEYS;
@@ -3099,12 +3099,12 @@ const liveCommand = async () => {
       list,
     } = params;
 
-    if (stackNameInput !== null) {
-      return ['', `    ${color.dim('stack name')}  ${stackNameInput}${color.accent(TYPEWRITER_CURSOR)}`];
+    if (groupNameInput !== null) {
+      return ['', `    ${color.dim('group name')}  ${groupNameInput}${color.accent(TYPEWRITER_CURSOR)}`];
     }
 
-    if (stackPicker) {
-      return stackPicker.rows(Math.max(0, bodyRows)).slice(0, Math.max(0, bodyRows));
+    if (groupPicker) {
+      return groupPicker.rows(Math.max(0, bodyRows)).slice(0, Math.max(0, bodyRows));
     }
 
     if (scanPicker) {
@@ -3158,7 +3158,7 @@ const liveCommand = async () => {
       keys: footerKeys(),
       width: columns - 1,
     })];
-    const isCollapsed = !showLogs && !scanPicker && scanFolderInput === null && !stackPicker && stackNameInput === null && !showHelp;
+    const isCollapsed = !showLogs && !scanPicker && scanFolderInput === null && !groupPicker && groupNameInput === null && !showHelp;
     const logRoom = isCollapsed ? 0 : LIVE_MIN_LOG_ROWS;
     const stackRoom = rows - footer.length - compactHeader.length - STACK_CHROME_ROWS - logRoom;
     const bodyTop = boxTop({
@@ -3349,11 +3349,11 @@ const liveCommand = async () => {
     });
   };
 
-  const openStackPicker = (params) => {
+  const openGroupPicker = (params) => {
     const { name, members, isExisting } = params;
 
-    stackOriginalName = isExisting ? name : null;
-    stackPicker = createStackPicker({
+    groupOriginalName = isExisting ? name : null;
+    groupPicker = createGroupPicker({
       name,
       members,
       apps: appList(),
@@ -3362,27 +3362,27 @@ const liveCommand = async () => {
 
   const nameProblem = (name) => {
     if (!name) {
-      return 'type a name for the stack';
+      return 'type a name for the group';
     }
 
     if (appNames().includes(name)) {
       return `${name} is an app name, pick another`;
     }
 
-    const isOwnName = name === stackPicker?.name() || name === stackOriginalName;
-    const isOtherStack = !isOwnName && stacks.some((stack) => {
-      return stack.name === name;
+    const isOwnName = name === groupPicker?.name() || name === groupOriginalName;
+    const isOtherGroup = !isOwnName && groups.some((group) => {
+      return group.name === name;
     });
 
-    if (isOtherStack) {
-      return `there is already a stack named ${name}`;
+    if (isOtherGroup) {
+      return `there is already a group named ${name}`;
     }
 
     return null;
   };
 
-  const confirmStackName = () => {
-    const name = stackNameInput.trim();
+  const confirmGroupName = () => {
+    const name = groupNameInput.trim();
     const problem = nameProblem(name);
 
     if (problem) {
@@ -3390,92 +3390,92 @@ const liveCommand = async () => {
       return;
     }
 
-    stackNameInput = null;
+    groupNameInput = null;
 
-    if (stackPicker) {
-      stackPicker.rename(name);
+    if (groupPicker) {
+      groupPicker.rename(name);
       return;
     }
 
-    openStackPicker({
+    openGroupPicker({
       name,
       members: [],
       isExisting: false,
     });
   };
 
-  const handleStackNameKey = (key) => {
+  const handleGroupNameKey = (key) => {
     if (ESCAPE_KEYS.includes(key)) {
-      stackNameInput = null;
+      groupNameInput = null;
       return;
     }
 
     if (ENTER_KEYS.includes(key)) {
-      confirmStackName();
+      confirmGroupName();
       return;
     }
 
     if (BACKSPACE_KEYS.includes(key)) {
-      stackNameInput = stackNameInput.slice(0, -1);
+      groupNameInput = groupNameInput.slice(0, -1);
       return;
     }
 
     const isTyped = !key.startsWith('\x1b') && !/[\x00-\x1f\x7f]/.test(key);
 
     if (isTyped) {
-      stackNameInput += key;
+      groupNameInput += key;
     }
   };
 
-  const saveStackPicker = () => {
-    const name = stackPicker.name();
-    const picked = stackPicker.picked();
+  const saveGroupPicker = () => {
+    const name = groupPicker.name();
+    const picked = groupPicker.picked();
 
-    if (stackOriginalName && stackOriginalName !== name) {
-      renameStack({
-        from: stackOriginalName,
+    if (groupOriginalName && groupOriginalName !== name) {
+      renameGroup({
+        from: groupOriginalName,
         to: name,
         appNames: appNames(),
       });
     }
 
-    saveStack({
+    saveGroup({
       name,
       apps: picked,
       appNames: appNames(),
     });
-    stackPicker = null;
-    stackOriginalName = null;
-    stacks = readStacks();
-    folded = readFoldedStacks();
+    groupPicker = null;
+    groupOriginalName = null;
+    groups = readGroups();
+    folded = readFoldedGroups();
 
     if (picked.length === 0) {
-      flash(`deleted stack ${name}`, 'ok');
+      flash(`deleted group ${name}`, 'ok');
       return;
     }
 
     selectedIndex = Math.max(0, treeRows().findIndex((row) => {
-      return row.kind === 'stack' && row.name === name;
+      return row.kind === 'group' && row.name === name;
     }));
     flash(`${name}: ${picked.length} ${picked.length === 1 ? 'app' : 'apps'}. Press enter to start them`, 'ok');
   };
 
-  const handleStackPickerKey = (key) => {
-    const action = stackPicker.handleKey(key);
+  const handleGroupPickerKey = (key) => {
+    const action = groupPicker.handleKey(key);
 
     if (action === 'cancel') {
-      stackPicker = null;
-      stackOriginalName = null;
+      groupPicker = null;
+      groupOriginalName = null;
       return;
     }
 
     if (action === 'rename') {
-      stackNameInput = stackPicker.name();
+      groupNameInput = groupPicker.name();
       return;
     }
 
     if (action === 'save') {
-      saveStackPicker();
+      saveGroupPicker();
     }
   };
 
@@ -3533,13 +3533,13 @@ const liveCommand = async () => {
   const handleKey = async (key) => {
     const app = selectedApp();
 
-    if (stackNameInput !== null) {
-      handleStackNameKey(key);
+    if (groupNameInput !== null) {
+      handleGroupNameKey(key);
       return;
     }
 
-    if (stackPicker) {
-      handleStackPickerKey(key);
+    if (groupPicker) {
+      handleGroupPickerKey(key);
       return;
     }
 
@@ -3645,13 +3645,13 @@ const liveCommand = async () => {
 
     const row = selectedRow();
 
-    if (NEW_STACK_KEYS.includes(key)) {
-      stackNameInput = '';
+    if (NEW_GROUP_KEYS.includes(key)) {
+      groupNameInput = '';
       return;
     }
 
-    if (EDIT_STACK_KEYS.includes(key) && row?.kind === 'stack') {
-      openStackPicker({
+    if (EDIT_GROUP_KEYS.includes(key) && row?.kind === 'group') {
+      openGroupPicker({
         name: row.name,
         members: row.members.map((member) => {
           return member.name;
@@ -3662,7 +3662,7 @@ const liveCommand = async () => {
     }
 
     if (row && row.kind !== 'app') {
-      await handleStackKey({
+      await handleGroupKey({
         key,
         row,
       });
@@ -3783,10 +3783,10 @@ const stopOneApp = async (name) => {
 
 const stopCommand = async () => {
   const [name] = commandArgs;
-  const stack = name && findStack(name);
+  const group = name && findGroup(name);
 
-  if (stack) {
-    await stopStack(stack);
+  if (group) {
+    await stopGroup(group);
     return;
   }
 
@@ -3814,11 +3814,11 @@ const stopCommand = async () => {
 
 const restartCommand = async () => {
   const [name] = commandArgs;
-  const stack = name && findStack(name);
+  const group = name && findGroup(name);
 
-  if (stack) {
-    await stopStackRoutes(stack);
-    await startStack(stack);
+  if (group) {
+    await stopGroupRoutes(group);
+    await startGroup(group);
     return;
   }
 
@@ -4358,11 +4358,11 @@ const COMMANDS = [
     run: forgetCommand,
   },
   {
-    name: 'stack',
-    usage: 'stack [name] [app...]',
-    summary: 'Create, list or delete stacks of apps that start and stop together',
-    details: 'With no name, lists every stack. With a name and apps, makes the stack or replaces its apps. --delete removes the stack and leaves its apps alone. A stack name works anywhere an app name does in start, stop and restart.',
-    run: stackCommand,
+    name: 'group',
+    usage: 'group [name] [app...]',
+    summary: 'Create, list or delete groups of apps that start and stop together',
+    details: 'With no name, lists every group. With a name and apps, makes the group or replaces its apps. --delete removes the group and leaves its apps alone. A group name works anywhere an app name does in start, stop and restart.',
+    run: groupCommand,
   },
   {
     name: 'port',
@@ -4380,15 +4380,15 @@ const COMMANDS = [
   },
   {
     name: 'start',
-    usage: 'start <app|stack>',
-    summary: 'Start an app or a stack in the background and wait until it is up',
+    usage: 'start <app|group>',
+    summary: 'Start an app or a group in the background and wait until it is up',
     details: 'Prints its URL and exits. Exits non-zero with the end of its log if it fails to start. The app shows up in the control center like any other.',
     run: startCommand,
   },
   {
     name: 'stop',
-    usage: 'stop [app|stack]',
-    summary: 'Stop one app or stack, or every app and the proxy',
+    usage: 'stop [app|group]',
+    summary: 'Stop one app or group, or every app and the proxy',
     details: 'With no app, apps started in terminal tabs stop too, and so does the proxy.',
     run: stopCommand,
   },
@@ -4401,8 +4401,8 @@ const COMMANDS = [
   },
   {
     name: 'restart',
-    usage: 'restart [app|stack]',
-    summary: 'Restart one app or stack, or the proxy',
+    usage: 'restart [app|group]',
+    summary: 'Restart one app or group, or the proxy',
     details: 'With an app, stops it and starts it again, then waits until it is up. With no app, restarts the proxy, and running apps keep their routes.',
     run: restartCommand,
   },

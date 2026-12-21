@@ -51,3 +51,5 @@ A frontend often needs two APIs and sometimes a worker. Starting four apps one a
 - Where the stack helpers live (`lib/state.mjs` next to the other config helpers is the obvious place).
 - Exact row colors and the stack mark.
 - Tests: config read and write, membership toggling, dropping missing members, name clash with an app.
+
+**Rename.** Named sets are called groups in the UI, CLI, config (`groups`, `foldedGroups`) and docs, since the main pane is already titled "stack".
