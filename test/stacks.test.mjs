@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -149,4 +150,151 @@ test('folds a stack to its header', () => {
   assert.deepEqual(rows.map(describeRow), ['stack a 0']);
   assert.equal(rows[0].isFolded, true);
   assert.equal(rows[0].members.length, 2);
+});
+
+const SCRIPT = path.join(import.meta.dirname, '..', 'bin', 'wormhole.mjs');
+const UNUSED_PORT = '39127';
+
+const makeHome = () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wormhole-stack-cli-'));
+
+  fs.mkdirSync(path.join(home, 'apps'));
+
+  for (const name of ['web', 'api']) {
+    const directory = path.join(home, 'code', name);
+
+    fs.mkdirSync(directory, { recursive: true });
+    fs.writeFileSync(path.join(home, 'apps', name), directory);
+  }
+
+  return home;
+};
+
+const runCli = (params) => {
+  const { home, args } = params;
+
+  const result = spawnSync(process.execPath, [SCRIPT, ...args], {
+    env: {
+      ...process.env,
+      WORMHOLE_HOME: home,
+      WORMHOLE_PORT: UNUSED_PORT,
+      NO_COLOR: '1',
+    },
+  });
+
+  return {
+    code: result.status,
+    output: `${result.stdout}${result.stderr}`,
+  };
+};
+
+test('defines and lists a stack from the command line', () => {
+  const home = makeHome();
+
+  assert.equal(runCli({
+    home,
+    args: ['stack', 'shop', 'web', 'api'],
+  }).code, 0);
+
+  const listed = runCli({
+    home,
+    args: ['stack'],
+  });
+
+  assert.match(listed.output, /shop/);
+  assert.match(listed.output, /web, api/);
+});
+
+test('refuses unknown stack members', () => {
+  const result = runCli({
+    home: makeHome(),
+    args: ['stack', 'shop', 'nope'],
+  });
+
+  assert.notEqual(result.code, 0);
+  assert.match(result.output, /nope/);
+});
+
+test('deletes a stack from the command line', () => {
+  const home = makeHome();
+
+  runCli({
+    home,
+    args: ['stack', 'shop', 'web'],
+  });
+  runCli({
+    home,
+    args: ['stack', 'shop', '--delete'],
+  });
+
+  assert.match(runCli({
+    home,
+    args: ['stack'],
+  }).output, /no stacks/);
+});
+
+test('lists stacks in status json', () => {
+  const home = makeHome();
+
+  runCli({
+    home,
+    args: ['stack', 'shop', 'web', 'api'],
+  });
+
+  const status = JSON.parse(runCli({
+    home,
+    args: ['status', '--json'],
+  }).output);
+
+  assert.deepEqual(status.stacks, [
+    {
+      name: 'shop',
+      apps: ['web', 'api'],
+      running: 0,
+    },
+  ]);
+});
+
+test('stopping a stack with nothing running says so and succeeds', () => {
+  const home = makeHome();
+
+  runCli({
+    home,
+    args: ['stack', 'shop', 'web', 'api'],
+  });
+
+  const result = runCli({
+    home,
+    args: ['stop', 'shop'],
+  });
+
+  assert.equal(result.code, 0);
+  assert.match(result.output, /shop: nothing running/);
+});
+
+test('starting a stack names the member that failed and exits non-zero', () => {
+  const home = makeHome();
+
+  fs.writeFileSync(path.join(home, 'code', 'web', 'package.json'), JSON.stringify({
+    scripts: {
+      dev: 'node -e "process.exit(1)"',
+    },
+  }));
+  runCli({
+    home,
+    args: ['stack', 'shop', 'web'],
+  });
+
+  const result = runCli({
+    home,
+    args: ['start', 'shop'],
+  });
+
+  runCli({
+    home,
+    args: ['stop'],
+  });
+
+  assert.notEqual(result.code, 0);
+  assert.match(result.output, /shop: web did not start/);
 });

@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { STATUS_PATH, VERSION_HEADER, startProxy } from '../lib/proxy.mjs';
 import { clashFor, describeFolder, devScriptName, isViteScript, nvmNodeBin, nvmrcVersion, readDevScript, readScript, readViteBase, scanFolders } from '../lib/scan.mjs';
 import { SPIRAL_CENTER_ROW, createBanner } from '../lib/spiral.mjs';
+import { LOOSE_GROUP, buildStackRows, deleteStack, readFoldedStacks, readStacks, renameStack, saveStack, toggleFold } from '../lib/stacks.mjs';
 import { appRgb, createLogReader, fitToWidth, followAppLogs, padToWidth, paintApp, prefixFor, wrapToWidth } from '../lib/watch.mjs';
 import {
   APP_LOGS_DIRECTORY,
@@ -1153,6 +1154,15 @@ const statusJson = (params) => {
         directory: app.directory,
       };
     }),
+    stacks: readStacks().map((stack) => {
+      return {
+        name: stack.name,
+        apps: stack.apps,
+        running: list.filter((app) => {
+          return stack.apps.includes(app.name) && app.status === 'running';
+        }).length,
+      };
+    }),
   };
 };
 
@@ -1274,14 +1284,182 @@ const startOne = async (name) => {
   fail(`${name} is still starting after ${START_TIMEOUT_MS / 1000}s. Check wormhole logs ${name}, or stop it with wormhole stop ${name}`);
 };
 
+const findStack = (name) => {
+  const isApp = readApps().some((app) => {
+    return app.name === name;
+  });
+
+  if (isApp) {
+    return undefined;
+  }
+
+  return readStacks().find((stack) => {
+    return stack.name === name;
+  });
+};
+
+const stackMembers = (stack) => {
+  const apps = readApps();
+
+  return stack.apps.map((name) => {
+    return apps.find((app) => {
+      return app.name === name;
+    });
+  }).filter(Boolean);
+};
+
+const startStack = async (stack) => {
+  const routes = readRoutes();
+  const waits = stackMembers(stack).map((app) => {
+    const running = routes.find((route) => {
+      return route.name === app.name;
+    });
+
+    if (running && !isPending(running) && running.port > 0) {
+      return Promise.resolve({
+        name: app.name,
+        route: running,
+      });
+    }
+
+    const pid = running?.pid ?? startAppInBackground({
+      name: app.name,
+      directory: app.directory,
+    });
+
+    return waitUntilUp({
+      name: app.name,
+      pid,
+    }).then((route) => {
+      return {
+        name: app.name,
+        route,
+      };
+    });
+  });
+  const results = await Promise.all(waits);
+  const failed = [];
+
+  for (const { name, route } of results) {
+    if (route) {
+      say(`${name} is running at ${routeUrl(route)}`);
+      continue;
+    }
+
+    failed.push(name);
+  }
+
+  if (failed.length > 0) {
+    fail(`${stack.name}: ${failed.join(', ')} did not start. See wormhole logs <app>`);
+  }
+
+  say(`${color.bold(stack.name)} is up (${results.length} apps)`);
+};
+
+const stopStackRoutes = async (stack) => {
+  const routes = readRoutes().filter((route) => {
+    return stack.apps.includes(route.name);
+  });
+
+  for (const route of routes) {
+    stopAppProcess(route.pid);
+  }
+
+  for (const route of routes) {
+    await waitForExit(route.pid);
+  }
+
+  return routes;
+};
+
+const stopStack = async (stack) => {
+  const stopped = await stopStackRoutes(stack);
+
+  if (stopped.length === 0) {
+    say(`${stack.name}: nothing running`);
+    return;
+  }
+
+  say(`stopped ${color.bold(stack.name)}: ${stopped.map((route) => {
+    return route.name;
+  }).join(', ')}`);
+};
+
 const startCommand = async () => {
   const [name] = commandArgs;
 
   if (!name) {
-    fail('which app? Usage: wormhole start <app>');
+    fail('which app or stack? Usage: wormhole start <app|stack>');
+  }
+
+  const stack = findStack(name);
+
+  if (stack) {
+    await startStack(stack);
+    return;
   }
 
   await startOne(name);
+};
+
+const printStack = (stack) => {
+  console.log(`  ${color.bold(stack.name)}  ${stack.apps.join(', ')}`);
+};
+
+const stackCommand = () => {
+  const [name, ...rest] = commandArgs;
+  const stacks = readStacks();
+
+  if (!name) {
+    if (stacks.length === 0) {
+      say('no stacks yet. Make one with wormhole stack <name> <app...>');
+      return;
+    }
+
+    stacks.forEach(printStack);
+    return;
+  }
+
+  const existing = stacks.find((stack) => {
+    return stack.name === name;
+  });
+
+  if (rest.includes('--delete')) {
+    if (!existing) {
+      fail(`no stack named ${name}`);
+    }
+
+    deleteStack(name);
+    say(`deleted stack ${color.bold(name)}. Its apps stay`);
+    return;
+  }
+
+  if (rest.length === 0) {
+    if (!existing) {
+      fail(`no stack named ${name}. Make it with wormhole stack ${name} <app...>`);
+    }
+
+    printStack(existing);
+    return;
+  }
+
+  const appNames = readApps().map((app) => {
+    return app.name;
+  });
+  const unknown = rest.filter((app) => {
+    return !appNames.includes(app);
+  });
+
+  if (unknown.length > 0) {
+    fail(`no app named ${unknown.join(', ')}. See wormhole status`);
+  }
+
+  saveStack({
+    name,
+    apps: rest,
+    appNames,
+  });
+  say(`${existing ? 'updated' : 'made'} stack ${color.bold(name)}: ${rest.join(', ')}`);
 };
 
 const kindPill = (kind) => {
@@ -3108,6 +3286,12 @@ const stopOneApp = async (name) => {
 
 const stopCommand = async () => {
   const [name] = commandArgs;
+  const stack = name && findStack(name);
+
+  if (stack) {
+    await stopStack(stack);
+    return;
+  }
 
   if (name) {
     await stopOneApp(name);
@@ -3133,6 +3317,13 @@ const stopCommand = async () => {
 
 const restartCommand = async () => {
   const [name] = commandArgs;
+  const stack = name && findStack(name);
+
+  if (stack) {
+    await stopStackRoutes(stack);
+    await startStack(stack);
+    return;
+  }
 
   if (name) {
     findApp(name);
@@ -3684,6 +3875,13 @@ const COMMANDS = [
     run: forgetCommand,
   },
   {
+    name: 'stack',
+    usage: 'stack [name] [app...] [--delete]',
+    summary: 'Create, list or delete stacks of apps that start and stop together',
+    details: 'With no name, lists every stack. With a name and apps, makes the stack or replaces its apps. --delete removes the stack and leaves its apps alone. A stack name works anywhere an app name does in start, stop and restart.',
+    run: stackCommand,
+  },
+  {
     name: 'port',
     usage: 'port [number]',
     summary: 'Show or change the proxy port',
@@ -3699,15 +3897,15 @@ const COMMANDS = [
   },
   {
     name: 'start',
-    usage: 'start <app>',
-    summary: 'Start an app in the background and wait until it is up',
+    usage: 'start <app|stack>',
+    summary: 'Start an app or a stack in the background and wait until it is up',
     details: 'Prints its URL and exits. Exits non-zero with the end of its log if it fails to start. The app shows up in the control center like any other.',
     run: startCommand,
   },
   {
     name: 'stop',
-    usage: 'stop [app]',
-    summary: 'Stop one app, or every app and the proxy',
+    usage: 'stop [app|stack]',
+    summary: 'Stop one app or stack, or every app and the proxy',
     details: 'With no app, apps started in terminal tabs stop too, and so does the proxy.',
     run: stopCommand,
   },
@@ -3720,8 +3918,8 @@ const COMMANDS = [
   },
   {
     name: 'restart',
-    usage: 'restart [app]',
-    summary: 'Restart one app, or the proxy',
+    usage: 'restart [app|stack]',
+    summary: 'Restart one app or stack, or the proxy',
     details: 'With an app, stops it and starts it again, then waits until it is up. With no app, restarts the proxy, and running apps keep their routes.',
     run: restartCommand,
   },
