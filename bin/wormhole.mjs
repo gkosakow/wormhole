@@ -4355,7 +4355,7 @@ const COMMANDS = [
   },
   {
     name: 'stack',
-    usage: 'stack [name] [app...] [--delete]',
+    usage: 'stack [name] [app...]',
     summary: 'Create, list or delete stacks of apps that start and stop together',
     details: 'With no name, lists every stack. With a name and apps, makes the stack or replaces its apps. --delete removes the stack and leaves its apps alone. A stack name works anywhere an app name does in start, stop and restart.',
     run: stackCommand,

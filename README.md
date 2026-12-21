@@ -34,6 +34,12 @@ exec zsh
 
 Running `pnpm dev` in an app's folder works too, and the app shows up in the control center. Apps keep running after the control center closes. `wormhole stop` stops everything. When an app crashes, the stack marks it `✕ crashed` with its error line until its next start.
 
+## Stacks
+
+A stack is a named set of apps that start and stop together, like a frontend, two APIs and a worker. Press `n` in the control center, name it, tick its apps with `space` and press `enter`. Apps then sit under their stack in the list. Select the stack's row and press `enter` to start or stop all of it, `space` to fold it, `e` to change its apps. An app can be in more than one stack, so `shop` and `shop-with-worker` can share the same APIs.
+
+From a terminal: `wormhole stack shop web orders-api auth-api`, then `wormhole start shop`.
+
 Skip the `Local:` URL Vite prints. It bypasses wormhole, so login breaks there.
 
 ## Keys
@@ -41,10 +47,12 @@ Skip the `Local:` URL Vite prints. It bypasses wormhole, so login breaks there.
 | Key | Action |
 | --- | --- |
 | `↑` `↓` or `1` to `9` | Select an app |
-| `enter` / `r` | Start or stop / restart the app |
+| `enter` / `r` | Start or stop / restart the app, or every app in the selected stack |
+| `n` / `e` | Make a new stack / pick the apps in the selected stack |
+| `space` | Fold or unfold the selected stack |
 | `o` | Open the app in the browser |
 | `a` | Scan a folder for apps and services |
-| `x` then `x` | Forget the app |
+| `x` then `x` | Forget the app, or the stack (its apps stay) |
 | `tab` / `l` | Logs for every app or the selected one / hide logs |
 | `←` `→` | Scroll logs one line (hold `shift` for half a screen), `g` back to live |
 | `c` | Clear the logs pane |
@@ -60,10 +68,11 @@ Skip the `Local:` URL Vite prints. It bypasses wormhole, so login breaks there.
 | `wormhole` | Open the control center |
 | `wormhole scan [folder]` | Find apps and services and pick which to add |
 | `wormhole status [--json]` | List apps, whether they run, and their URLs |
-| `wormhole start <app>` | Start an app in the background, wait until it's up, print its URL |
-| `wormhole restart <app>` | Restart one app |
+| `wormhole start <app\|stack>` | Start an app or every app in a stack in the background, wait until up, print URLs |
+| `wormhole restart <app\|stack>` | Restart one app or stack |
 | `wormhole logs <app> --lines 50` | Print an app's recent log and exit |
-| `wormhole stop [app]` | Stop one app, or every app and the proxy |
+| `wormhole stop [app\|stack]` | Stop one app or stack, or every app and the proxy |
+| `wormhole stack [name] [app...]` | List stacks, make or replace one, or `--delete` it |
 | `wormhole port [number]` | Show or change the proxy port (default 3000) |
 | `wormhole doctor` | Check the setup and every app for common problems |
 | `WORMHOLE=0 pnpm dev` | Run one app without wormhole |
