@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { STATUS_PATH, VERSION_HEADER, startProxy } from '../lib/proxy.mjs';
 import { clashFor, describeFolder, devScriptName, isViteScript, nvmNodeBin, nvmrcVersion, readDevScript, readScript, readViteBase, scanFolders } from '../lib/scan.mjs';
 import { SPIRAL_CENTER_ROW, createBanner } from '../lib/spiral.mjs';
-import { appRgb, createLogReader, fitToWidth, followAppLogs, padToWidth, paintApp, prefixFor } from '../lib/watch.mjs';
+import { appRgb, createLogReader, fitToWidth, followAppLogs, padToWidth, paintApp, prefixFor, wrapToWidth } from '../lib/watch.mjs';
 import {
   APP_LOGS_DIRECTORY,
   CODE_DIRECTORY,
@@ -308,6 +308,7 @@ const DETACHED_ENVIRONMENT = 'WORMHOLE_DETACHED';
 const LIVE_LOG_BACKLOG_LINES = 50;
 const LIVE_LOG_BUFFER_LINES = 1000;
 const LIVE_LOG_PREFIX_EXTRA = 6;
+const LIVE_LOG_ENTRY_MAX_ROWS = 5;
 const FOOTER_KEYS = [['enter', 'start/stop'], ['o', 'open'], ['r', 'restart'], ['a', 'add'], ['tab', 'logs'], ['?', 'more'], ['q', 'quit']];
 const SCAN_FOOTER_KEYS = [['space', 'pick'], ['a', 'all'], ['enter', 'add'], ['esc', 'cancel']];
 const FOLDER_FOOTER_KEYS = [['enter', 'scan'], ['tab', 'complete'], ['esc', 'cancel']];
@@ -1865,6 +1866,7 @@ const liveCommand = async () => {
   let logSequence = 0;
   let logAnchor = null;
   let logRows = 1;
+  let logTextWidth = 0;
 
   const readLogs = createLogReader({
     names: [],
@@ -2207,6 +2209,24 @@ const liveCommand = async () => {
     });
   };
 
+  const wrapEntry = (entry) => {
+    return wrapToWidth({
+      text: entry.text,
+      width: logTextWidth,
+      maxRows: LIVE_LOG_ENTRY_MAX_ROWS,
+    });
+  };
+
+  const firstFullAnchor = (entries) => {
+    let rowTotal = 0;
+
+    return entries.findIndex((entry) => {
+      rowTotal += wrapEntry(entry).length;
+
+      return rowTotal >= logRows;
+    });
+  };
+
   const scrollLogs = (params) => {
     const { direction, isPage } = params;
 
@@ -2214,8 +2234,9 @@ const liveCommand = async () => {
       app: selectedApp(),
       list: appList(),
     });
+    const lowestAnchor = firstFullAnchor(entries);
 
-    if (entries.length <= logRows) {
+    if (lowestAnchor === -1 || lowestAnchor === entries.length - 1) {
       logAnchor = null;
       return;
     }
@@ -2228,7 +2249,7 @@ const liveCommand = async () => {
       return;
     }
 
-    logAnchor = entries[Math.max(logRows - 1, target)].sequence;
+    logAnchor = entries[Math.max(lowestAnchor, target)].sequence;
     showLogs = true;
   };
 
@@ -2264,14 +2285,20 @@ const liveCommand = async () => {
       list,
     });
     const end = anchorIndex(entries) + 1;
-    const visible = entries.slice(Math.max(0, end - rowCount), end);
+    const candidates = entries.slice(Math.max(0, end - rowCount), end);
 
-    const width = Math.max(0, ...visible.map((entry) => {
+    const width = Math.max(0, ...candidates.map((entry) => {
       return entry.name.length;
     }));
-    const textWidth = Math.max(0, columns - width - LIVE_LOG_PREFIX_EXTRA);
+    logTextWidth = Math.max(0, columns - width - LIVE_LOG_PREFIX_EXTRA);
+    const continuation = `  ${' '.repeat(width)} ${color.dim('│')}`;
+    const rows = [];
 
-    return visible.map((entry) => {
+    for (const entry of candidates.toReversed()) {
+      if (rows.length >= rowCount) {
+        break;
+      }
+
       const listIndex = list.findIndex((listed) => {
         return listed.name === entry.name;
       });
@@ -2280,9 +2307,14 @@ const liveCommand = async () => {
         colorIndex: listIndex === -1 ? entry.colorIndex : listIndex,
         width,
       });
+      const wrapped = wrapEntry(entry).map((row, index) => {
+        return `${index === 0 ? `  ${prefix}` : continuation} ${row}`;
+      });
 
-      return `  ${prefix} ${fitToWidth(entry.text, textWidth)}`;
-    });
+      rows.unshift(...wrapped);
+    }
+
+    return rows.slice(-rowCount);
   };
 
   const bodyTitle = (app) => {

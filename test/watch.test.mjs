@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { fitToWidth, lastLines, splitLines } from '../lib/watch.mjs';
+import { fitToWidth, lastLines, splitLines, wrapToWidth } from '../lib/watch.mjs';
 
 test('splits complete lines and keeps the unfinished one for the next read', () => {
   assert.deepEqual(splitLines('', 'one\ntwo\nthr'), {
@@ -44,4 +44,33 @@ test('cuts a line to its visible width and keeps its colors', () => {
 
 test('drops cursor and screen codes that would break the layout', () => {
   assert.equal(fitToWidth('\x1b[2K\x1b[1Gready \x1b[32mok\x1b[39m', 50), 'ready \x1b[32mok\x1b[39m\x1b[0m');
+});
+
+test('wraps a long line and carries its color onto the next row', () => {
+  assert.deepEqual(wrapToWidth({
+    text: '\x1b[31merror here\x1b[0m ok',
+    width: 6,
+    maxRows: 5,
+  }), ['\x1b[31merror \x1b[0m', '\x1b[31mhere\x1b[0m o\x1b[0m', 'k\x1b[0m']);
+});
+
+test('keeps a short line on one row', () => {
+  assert.deepEqual(wrapToWidth({
+    text: 'ready',
+    width: 10,
+    maxRows: 5,
+  }), ['ready\x1b[0m']);
+});
+
+test('cuts a wrapped line at its row limit with an ellipsis', () => {
+  assert.deepEqual(wrapToWidth({
+    text: 'abcdefghij',
+    width: 3,
+    maxRows: 2,
+  }), ['abc\x1b[0m', 'de\x1b[0m…']);
+  assert.equal(wrapToWidth({
+    text: 'abcdef',
+    width: 3,
+    maxRows: 2,
+  }).length, 2);
 });
