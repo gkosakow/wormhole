@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -4572,23 +4573,36 @@ const shareCommand = async () => {
   process.on('SIGTERM', stopSharing);
 };
 
+const isHostname = async (target) => {
+  if (!target.includes('.')) {
+    return false;
+  }
+
+  try {
+    await dns.lookup(target);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 const findShareAddress = async (target) => {
   if (target && isExplicitAddress(target)) {
+    return parseShareAddress(target);
+  }
+
+  if (target && await isHostname(target)) {
     return parseShareAddress(target);
   }
 
   if (target) {
     const address = await resolveShare(target);
 
-    if (address) {
-      return address;
+    if (!address) {
+      fail(`could not find ${target} on this network`);
     }
 
-    if (target.includes('.')) {
-      return parseShareAddress(target);
-    }
-
-    fail(`could not find ${target} on this network`);
+    return address;
   }
 
   const names = await browseShares();
