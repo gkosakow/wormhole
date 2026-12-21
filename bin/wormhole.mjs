@@ -307,6 +307,7 @@ const FORGET_CONFIRM_MS = 3000;
 const MESSAGE_MS = 4000;
 const STOP_WAIT_ATTEMPTS = 50;
 const START_TIMEOUT_MS = 60 * 1000;
+const SERVICE_SETTLE_MS = 1500;
 const SERVICE_FAST_POLL_MS = 2 * 60 * 1000;
 const SERVICE_SLOW_POLL_MS = 10 * 1000;
 const DETACHED_ENVIRONMENT = 'WORMHOLE_DETACHED';
@@ -1249,14 +1250,16 @@ const lastLogLines = (params) => {
 const waitUntilUp = async (params) => {
   const { name, pid } = params;
 
-  const deadline = Date.now() + START_TIMEOUT_MS;
+  const startedAt = Date.now();
+  const deadline = startedAt + START_TIMEOUT_MS;
 
   while (Date.now() < deadline) {
     const route = readRoutes().find((candidate) => {
       return candidate.name === name;
     });
+    const isUnsettledService = route?.port === 0 && Date.now() - startedAt < SERVICE_SETTLE_MS;
 
-    if (isRouteUp(route)) {
+    if (isRouteUp(route) && !isUnsettledService) {
       return route;
     }
 
