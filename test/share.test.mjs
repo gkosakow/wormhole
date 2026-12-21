@@ -4,17 +4,17 @@ import test from 'node:test';
 import { SHARE_PORT, codeMatches, createPairingCode, isExplicitAddress, parseRequestLine, parseShareAddress } from '../lib/share.mjs';
 
 test('share reads a list request with its code', () => {
-  assert.deepEqual(parseRequestLine('LIST K7QM2P'), {
+  assert.deepEqual(parseRequestLine('LIST 482913'), {
     kind: 'list',
-    code: 'K7QM2P',
+    code: '482913',
   });
 });
 
 test('share reads a port request with its code', () => {
-  assert.deepEqual(parseRequestLine('PORT 5173 K7QM2P'), {
+  assert.deepEqual(parseRequestLine('PORT 5173 482913'), {
     kind: 'port',
     port: 5173,
-    code: 'K7QM2P',
+    code: '482913',
   });
 });
 
@@ -23,20 +23,20 @@ test('share refuses requests without a code and anything else', () => {
   assert.equal(parseRequestLine('PORT 5173'), null);
   assert.equal(parseRequestLine('GET / HTTP/1.1'), null);
   assert.equal(parseRequestLine('PORT 5173; rm -rf'), null);
-  assert.equal(parseRequestLine('PORT 123456 K7QM2P'), null);
+  assert.equal(parseRequestLine('PORT 123456 482913'), null);
 });
 
-test('pairing code matches only the exact code, ignoring case and dashes', () => {
-  assert.equal(codeMatches({ expected: 'K7QM2P', given: 'K7QM2P' }), true);
-  assert.equal(codeMatches({ expected: 'K7QM2P', given: 'k7q-m2p' }), true);
-  assert.equal(codeMatches({ expected: 'K7QM2P', given: 'K7QM2' }), false);
-  assert.equal(codeMatches({ expected: 'K7QM2P', given: 'K7QM2Q' }), false);
-  assert.equal(codeMatches({ expected: 'K7QM2P', given: '' }), false);
+test('pairing code matches only the exact code, ignoring dashes and spaces', () => {
+  assert.equal(codeMatches({ expected: '482913', given: '482913' }), true);
+  assert.equal(codeMatches({ expected: '482913', given: '482-913' }), true);
+  assert.equal(codeMatches({ expected: '482913', given: '48291' }), false);
+  assert.equal(codeMatches({ expected: '482913', given: '482914' }), false);
+  assert.equal(codeMatches({ expected: '482913', given: '' }), false);
 });
 
-test('pairing codes are six characters without look-alikes', () => {
+test('pairing codes are six digits', () => {
   for (let attempt = 0; attempt < 50; attempt++) {
-    assert.match(createPairingCode(), /^[A-HJKMNP-Z2-9]{6}$/);
+    assert.match(createPairingCode(), /^\d{6}$/);
   }
 });
 

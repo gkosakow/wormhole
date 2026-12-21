@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 import { STATUS_PATH, VERSION_HEADER, startProxy } from '../lib/proxy.mjs';
 import { clashFor, describeFolder, devScriptName, isViteScript, nvmNodeBin, nvmrcVersion, readDevScript, readScript, readViteBase, scanFolders } from '../lib/scan.mjs';
-import { SHARE_PORT, backgroundPid, createPairingCode, normalizeCode, readBorrowCode, readShareCode, saveShareCode, browseShares, isExplicitAddress, shareAddresses, listShare, parseShareAddress, readBorrowAddress, readBorrowFrom, readLastBorrow, saveBorrow, relayPort, resolveShare, saveLastBorrow, shareName, startBackground, startShare, stopBackground } from '../lib/share.mjs';
+import { SHARE_PORT, backgroundPid, createPairingCode, normalizeCode, readSavedCode, saveCodeFor, readBorrowCode, readShareCode, saveShareCode, browseShares, isExplicitAddress, shareAddresses, listShare, parseShareAddress, readBorrowAddress, readBorrowFrom, readLastBorrow, saveBorrow, relayPort, resolveShare, saveLastBorrow, shareName, startBackground, startShare, stopBackground } from '../lib/share.mjs';
 import { SPIRAL_CENTER_ROW, createBanner } from '../lib/spiral.mjs';
 import { buildGroupRows, deleteGroup, groupAction, logNamesFor, readFoldedGroups, readGroups, renameGroup, saveGroup, toggleFold } from '../lib/groups.mjs';
 import { cachedBranch } from '../lib/git.mjs';
@@ -2872,18 +2872,26 @@ const liveCommand = async () => {
       return;
     }
 
-    const isSameShare = readLastBorrow() === target;
-
     message = null;
     saveLastBorrow(target);
     pendingBorrow = {
       target,
       address,
     };
-    borrowCodeInput = isSameShare ? readBorrowCode() : '';
+    borrowCodeInput = '';
+
+    const savedCode = readSavedCode(target);
+
+    if (savedCode) {
+      borrowCodeInput = savedCode;
+      await confirmBorrowCode({
+        isSaved: true,
+      });
+    }
   };
 
-  const confirmBorrowCode = async () => {
+  const confirmBorrowCode = async (params = {}) => {
+    const { isSaved = false } = params;
     const code = normalizeCode(borrowCodeInput);
     const { target, address } = pendingBorrow;
 
@@ -2903,7 +2911,11 @@ const liveCommand = async () => {
 
     if (problem === 'wrong pairing code') {
       borrowCodeInput = '';
-      flash('wrong code. Ask them for the code next to ◉ sharing', 'warn');
+      saveCodeFor({
+        target,
+        code: '',
+      });
+      flash(isSaved ? `${target} has a new code since you last borrowed. Ask them for it` : 'wrong code. Ask them for the code next to ◉ sharing', 'warn');
       return;
     }
 
@@ -2916,6 +2928,10 @@ const liveCommand = async () => {
 
     borrowCodeInput = null;
     pendingBorrow = null;
+    saveCodeFor({
+      target,
+      code,
+    });
 
     if (share.routes.length === 0) {
       flash(`${share.name} has nothing running to borrow`, 'warn');
@@ -2949,8 +2965,8 @@ const liveCommand = async () => {
       return;
     }
 
-    if (/^[a-zA-Z0-9]$/.test(key) && borrowCodeInput.length < PAIRING_CODE_INPUT_LENGTH) {
-      borrowCodeInput += key.toUpperCase();
+    if (/^[0-9]$/.test(key) && borrowCodeInput.length < PAIRING_CODE_INPUT_LENGTH) {
+      borrowCodeInput += key;
     }
   };
 
