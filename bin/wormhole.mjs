@@ -327,14 +327,14 @@ const LIVE_LOG_BUFFER_LINES = 1000;
 const LIVE_LOG_PREFIX_EXTRA = 6;
 const LIVE_LOG_ENTRY_MAX_ROWS = 5;
 const FOOTER_KEYS = [['enter', 'start/stop'], ['o', 'open'], ['r', 'restart'], ['a', 'add'], ['n', 'new group'], ['tab', 'logs'], ['?', 'more'], ['q', 'quit']];
-const SCAN_FOOTER_KEYS = [['space enter', 'pick'], ['a', 'all'], ['↓ to the end', 'add'], ['esc', 'cancel']];
+const SCAN_FOOTER_KEYS = [['space enter', 'pick'], ['a', 'all'], ['↓ to the end', 'confirm'], ['esc', 'cancel']];
 const FOLDER_FOOTER_KEYS = [['enter', 'scan'], ['tab', 'complete'], ['esc', 'cancel']];
 const PORT_FOOTER_KEYS = [['enter', 'save'], ['esc', 'cancel']];
 const BORROW_FOOTER_KEYS = [['↑ ↓', 'pick nearby'], ['enter', 'next'], ['esc', 'cancel']];
 const BORROW_CODE_FOOTER_KEYS = [['enter', 'next'], ['esc', 'cancel']];
 const PAIRING_CODE_INPUT_LENGTH = 6;
-const BORROW_PICKER_FOOTER_KEYS = [['space enter', 'pick'], ['a', 'all'], ['↓ to the end', 'borrow'], ['esc', 'cancel']];
-const GROUP_PICKER_FOOTER_KEYS = [['space enter', 'pick'], ['↓ to the end', 'save'], ['n', 'rename'], ['esc', 'cancel']];
+const BORROW_PICKER_FOOTER_KEYS = [['space enter', 'pick'], ['a', 'all'], ['↓ to the end', 'confirm'], ['esc', 'cancel']];
+const GROUP_PICKER_FOOTER_KEYS = [['space enter', 'pick'], ['↓ to the end', 'confirm'], ['n', 'rename'], ['esc', 'cancel']];
 const GROUP_NAME_FOOTER_KEYS = [['enter', 'next'], ['esc', 'cancel']];
 const PILL_WIDTH = 9;
 const FOOTER_INDENT = '  ';
@@ -1952,10 +1952,8 @@ const pickerWindow = (params) => {
   };
 };
 
-const doneRow = (params) => {
-  const { label, isSelected } = params;
-
-  return ['', isSelected ? `  ${color.accent('▸')} ${color.bold(color.accent(`→ ${label}`))}` : `    ${color.dim(`→ ${label}`)}`];
+const doneRow = (isSelected) => {
+  return ['', isSelected ? `  ${color.accent('▸')} ${color.bold(color.accent('→ confirm'))}` : `    ${color.dim('→ confirm')}`];
 };
 
 const fitPickerRows = (params) => {
@@ -1968,10 +1966,6 @@ const fitPickerRows = (params) => {
   return rows.filter((row) => {
     return row !== '';
   }).slice(-Math.max(1, height));
-};
-
-const countLabel = (count) => {
-  return `${count} ${count === 1 ? 'app' : 'apps'}`;
 };
 
 const createScanPicker = (params) => {
@@ -2034,10 +2028,7 @@ const createScanPicker = (params) => {
 
       return `  ${pointer} ${box} ${found.name.padEnd(nameWidth)}  ${kindPill(found.kind)}  ${color.dim(detailFor(found))}${warning}`;
     });
-    const done = doneRow({
-      label: picked.size > 0 ? `add ${countLabel(picked.size)}` : 'add nothing and close',
-      isSelected: cursor === choices.length,
-    });
+    const done = doneRow(cursor === choices.length);
 
     return fitPickerRows({
       rows: [...header, ...list, ...done],
@@ -2136,10 +2127,7 @@ const createGroupPicker = (params) => {
 
       return `  ${pointer} ${box} ${app.name.padEnd(nameWidth)}  ${kindPill(kindFor(app))}  ${color.dim(whereFor(app))}`;
     });
-    const done = doneRow({
-      label: picked.size > 0 ? `save ${currentName} with ${countLabel(picked.size)}` : `save ${currentName} empty (deletes it)`,
-      isSelected: cursor === apps.length,
-    });
+    const done = doneRow(cursor === apps.length);
 
     return fitPickerRows({
       rows: [...header, ...list, ...done],
@@ -2255,11 +2243,7 @@ const createBorrowPicker = (params) => {
 
       return `  ${pointer} ${box} ${item.name.padEnd(nameWidth)}  ${kindPill(item.kind)}  ${where}`;
     });
-    const doneLabel = picked.size > 0 ? `borrow ${countLabel(picked.size)}` : 'borrow nothing (gives back anything borrowed)';
-    const done = doneRow({
-      label: doneLabel,
-      isSelected: cursor === items.length,
-    });
+    const done = doneRow(cursor === items.length);
 
     return fitPickerRows({
       rows: [...header, ...list, ...done],
