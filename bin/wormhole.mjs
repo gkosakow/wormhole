@@ -310,10 +310,11 @@ const LIVE_LOG_BACKLOG_LINES = 50;
 const LIVE_LOG_BUFFER_LINES = 1000;
 const LIVE_LOG_PREFIX_EXTRA = 6;
 const LIVE_LOG_ENTRY_MAX_ROWS = 5;
-const FOOTER_KEYS = [['enter', 'start/stop'], ['o', 'open'], ['r', 'restart'], ['a', 'add'], ['tab', 'logs'], ['?', 'more'], ['q', 'quit']];
+const FOOTER_KEYS = [['enter', 'start/stop'], ['o', 'open'], ['r', 'restart'], ['a', 'add'], ['n', 'new stack'], ['tab', 'logs'], ['?', 'more'], ['q', 'quit']];
 const SCAN_FOOTER_KEYS = [['space', 'pick'], ['a', 'all'], ['enter', 'add'], ['esc', 'cancel']];
 const FOLDER_FOOTER_KEYS = [['enter', 'scan'], ['tab', 'complete'], ['esc', 'cancel']];
 const PORT_FOOTER_KEYS = [['enter', 'save'], ['esc', 'cancel']];
+const LOOSE_FOOTER_KEYS = [['space', 'fold'], ['n', 'new stack'], ['?', 'more'], ['q', 'quit']];
 const PILL_WIDTH = 9;
 const FOOTER_INDENT = '  ';
 const FOOTER_SEPARATOR = '   ';
@@ -1186,6 +1187,11 @@ const showStatus = async () => {
     return listed.status === 'running';
   }).length;
   const rows = list.length > 0 ? stackRows({
+    rows: buildStackRows({
+      list,
+      stacks: readStacks(),
+      folded: [],
+    }),
     list,
     selectedIndex: -1,
   }) : [`  ${color.dim('no apps yet. Add one with wormhole add <folder> or wormhole scan')}`];
@@ -1510,40 +1516,90 @@ const kindFor = (app) => {
   return describe(app)?.kind ?? 'app';
 };
 
-const stackRows = (params) => {
-  const { list, selectedIndex } = params;
+const stackHeader = (row) => {
+  const fold = color.accent(row.isFolded ? '▸' : '▾');
+  const isUp = row.runningCount > 0;
+  const mark = isUp ? color.green(STACK_MARKS.up) : color.faint(STACK_MARKS.stopped);
+  const appWord = row.members.length === 1 ? 'app' : 'apps';
+  const summary = isUp ? color.green(`${row.runningCount}/${row.members.length} up`) : color.dim(`stopped  ·  ${row.members.length} ${appWord}`);
 
-  if (list.length === 0) {
+  return `${fold} ${mark} ${color.bold(row.name)}  ${summary}`;
+};
+
+const appRowText = (params) => {
+  const {
+    app,
+    colorIndex,
+    isSelected,
+    nameWidth,
+    whereWidth,
+  } = params;
+
+  const paddedName = app.name.padEnd(nameWidth);
+  const isStopped = app.status === 'stopped';
+  const name = isSelected ? color.bold(paddedName) : paddedName;
+  const isCrashed = isStopped && Boolean(app.crash);
+  const stoppedMark = isCrashed ? color.red(STATUS_MARKS.crashed) : color.faint(STATUS_MARKS.stopped);
+  const mark = isStopped ? stoppedMark : paintApp(STATUS_MARKS[app.status], colorIndex);
+  const where = whereFor(app).padEnd(whereWidth);
+  const isLiveApp = app.status === 'running' && kindFor(app) === 'app';
+  const paintedWhere = isLiveApp ? color.blue(where) : color.dim(where);
+  const state = {
+    running: color.dim(`up ${formatUptime(app.route?.startedAt)}`),
+    starting: color.yellow('starting…'),
+    stopped: isCrashed ? color.red(`crashed: ${app.crash.slice(0, CRASH_ROW_LENGTH)}`) : color.dim('stopped'),
+  }[app.status];
+
+  return `${mark} ${isStopped ? color.dim(name) : name}  ${kindPill(kindFor(app))}  ${paintedWhere}  ${state}`;
+};
+
+const stackRows = (params) => {
+  const { rows, list, selectedIndex } = params;
+
+  if (rows.length === 0) {
     return [`  ${color.dim('empty  ·  press')} ${color.chip(' a ')} ${color.dim('to add apps and services')}`];
   }
 
-  const nameWidth = Math.max(...list.map((app) => {
+  const appsShown = rows.filter((row) => {
+    return row.kind === 'app';
+  }).map((row) => {
+    return row.app;
+  });
+  const nameWidth = Math.max(0, ...appsShown.map((app) => {
     return app.name.length;
   }));
-  const whereWidth = Math.max(...list.map((app) => {
+  const whereWidth = Math.max(0, ...appsShown.map((app) => {
     return whereFor(app).length;
   }));
+  const isTree = rows.some((row) => {
+    return row.kind !== 'app';
+  });
 
-  return list.map((app, index) => {
+  return rows.map((row, index) => {
     const isSelected = index === selectedIndex;
     const pointer = isSelected ? color.accent('▸') : ' ';
-    const number = String(index + 1).padStart(String(list.length).length);
-    const paddedName = app.name.padEnd(nameWidth);
-    const isStopped = app.status === 'stopped';
-    const name = isSelected ? color.bold(paddedName) : paddedName;
-    const isCrashed = isStopped && Boolean(app.crash);
-    const stoppedMark = isCrashed ? color.red(STATUS_MARKS.crashed) : color.faint(STATUS_MARKS.stopped);
-    const mark = isStopped ? stoppedMark : paintApp(STATUS_MARKS[app.status], index);
-    const where = whereFor(app).padEnd(whereWidth);
-    const isLiveApp = app.status === 'running' && kindFor(app) === 'app';
-    const paintedWhere = isLiveApp ? color.blue(where) : color.dim(where);
-    const state = {
-      running: color.dim(`up ${formatUptime(app.route?.startedAt)}`),
-      starting: color.yellow('starting…'),
-      stopped: isCrashed ? color.red(`crashed: ${app.crash.slice(0, CRASH_ROW_LENGTH)}`) : color.dim('stopped'),
-    }[app.status];
+    const number = String(index + 1).padStart(String(rows.length).length);
+    const lead = `  ${pointer} ${color.dim(number)} `;
 
-    return `  ${pointer} ${color.dim(number)} ${mark} ${isStopped ? color.dim(name) : name}  ${kindPill(kindFor(app))}  ${paintedWhere}  ${state}`;
+    if (row.kind === 'stack') {
+      return `${lead}${stackHeader(row)}`;
+    }
+
+    if (row.kind === 'loose') {
+      return `${lead}${color.accent(row.isFolded ? '▸' : '▾')}   ${color.dim('no stack')}`;
+    }
+
+    const branch = isTree ? `  ${color.faint(row.isLast ? '└' : '├')} ` : '';
+
+    return `${lead}${branch}${appRowText({
+      app: row.app,
+      colorIndex: list.findIndex((listed) => {
+        return listed.name === row.app.name;
+      }),
+      isSelected,
+      nameWidth,
+      whereWidth,
+    })}`;
   });
 };
 
@@ -1572,6 +1628,11 @@ const proxyStateLine = (params) => {
   return `${color.green('● live')}  ${color.blue(shownProxyUrl())}${separator}${counts}${separator}${color.faint('w: stop')}`;
 };
 
+const STACK_MARKS = {
+  up: '◆',
+  stopped: '◇',
+};
+
 const STATUS_MARKS = {
   running: '●',
   starting: '◌',
@@ -1582,10 +1643,13 @@ const STATUS_MARKS = {
 const HELP_LINES = [
   ['↑ ↓  or  k j', 'select an app'],
   ['1 to 9', 'jump to an app'],
-  ['enter', 'start or stop the selected app'],
-  ['r', 'restart the selected app'],
+  ['enter', 'start or stop the selected app, or every app in a stack'],
+  ['r', 'restart the selected app or stack'],
   ['o', 'open the selected app in the browser'],
-  ['x  then  x', 'forget the selected app (it must be stopped)'],
+  ['x  then  x', 'forget the selected app (it must be stopped) or stack'],
+  ['space', 'fold or unfold the selected stack'],
+  ['e', 'pick the apps in the selected stack'],
+  ['n', 'make a new stack'],
   ['a', 'find apps and services in a folder and pick some to add'],
   ['tab', 'logs for every app, or only the selected one'],
   ['←  →', 'scroll logs one line back or forward'],
@@ -2028,6 +2092,8 @@ const liveCommand = async () => {
   let liveness = null;
   let routes = readRoutes();
   let apps = readApps();
+  let stacks = readStacks();
+  let folded = readFoldedStacks();
   let probe = await probeProxy();
   let selectedIndex = 0;
   let showLogs = true;
@@ -2074,12 +2140,24 @@ const liveCommand = async () => {
     });
   };
 
+  const treeRows = () => {
+    return buildStackRows({
+      list: appList(),
+      stacks,
+      folded,
+    });
+  };
+
+  const selectedRow = () => {
+    const rows = treeRows();
+
+    selectedIndex = Math.min(selectedIndex, Math.max(0, rows.length - 1));
+
+    return rows[selectedIndex];
+  };
+
   const selectedApp = () => {
-    const list = appList();
-
-    selectedIndex = Math.min(selectedIndex, Math.max(0, list.length - 1));
-
-    return list[selectedIndex];
+    return selectedRow()?.app;
   };
 
   const flash = (text, tone = 'info') => {
@@ -2097,6 +2175,8 @@ const liveCommand = async () => {
 
     routes = readRoutes();
     apps = readApps();
+    stacks = readStacks();
+    folded = readFoldedStacks();
 
     if (shouldProbe || routes.length !== routeCount) {
       probe = await probeProxy();
@@ -2126,7 +2206,7 @@ const liveCommand = async () => {
       }
     }
 
-    const snapshot = JSON.stringify([routes, apps, probe.state, probe.version, [...starting.keys()], Math.floor(Date.now() / MINUTE_MS)]);
+    const snapshot = JSON.stringify([routes, apps, stacks, folded, probe.state, probe.version, [...starting.keys()], Math.floor(Date.now() / MINUTE_MS)]);
 
     if (snapshot !== lastSnapshot) {
       lastSnapshot = snapshot;
@@ -2223,6 +2303,110 @@ const liveCommand = async () => {
     flash(`forgot ${app.name}. Running pnpm dev in its folder adds it back`, 'ok');
   };
 
+  const toggleStack = async (row) => {
+    if (row.runningCount > 0) {
+      for (const member of row.members) {
+        if (member.status !== 'stopped') {
+          await stopApp(member);
+        }
+      }
+
+      flash(`${row.name} stopped`, 'ok');
+      return;
+    }
+
+    for (const member of row.members) {
+      startApp(member);
+    }
+
+    flash(`starting ${row.name} (${row.members.length} ${row.members.length === 1 ? 'app' : 'apps'})...`);
+  };
+
+  const restartStack = async (row) => {
+    for (const member of row.members) {
+      if (member.status !== 'stopped') {
+        await stopApp(member);
+      }
+    }
+
+    for (const member of row.members) {
+      startApp(member);
+    }
+
+    flash(`restarting ${row.name}...`);
+  };
+
+  const openStack = (row) => {
+    const firstApp = row.members.find((member) => {
+      return member.status === 'running' && kindFor(member) === 'app';
+    });
+
+    if (!firstApp) {
+      flash(`no app in ${row.name} is running`, 'warn');
+      return;
+    }
+
+    openApp(firstApp);
+  };
+
+  const forgetStack = (row) => {
+    const confirmKey = `stack:${row.name}`;
+    const isConfirmed = pendingForget?.name === confirmKey && Date.now() < pendingForget.until;
+
+    if (!isConfirmed) {
+      pendingForget = {
+        name: confirmKey,
+        until: Date.now() + FORGET_CONFIRM_MS,
+      };
+      flash(`press x again to forget stack ${row.name}`, 'warn');
+      return;
+    }
+
+    pendingForget = null;
+    deleteStack(row.name);
+    stacks = readStacks();
+    folded = readFoldedStacks();
+    flash(`forgot stack ${row.name}. Its apps stay`, 'ok');
+  };
+
+  const foldRow = (row) => {
+    toggleFold(row.kind === 'loose' ? LOOSE_GROUP : row.name);
+    folded = readFoldedStacks();
+    isDirty = true;
+  };
+
+  const handleStackKey = async (params) => {
+    const { key, row } = params;
+
+    if (PICK_KEYS.includes(key)) {
+      foldRow(row);
+      return;
+    }
+
+    if (row.kind === 'loose') {
+      return;
+    }
+
+    if (ENTER_KEYS.includes(key)) {
+      await toggleStack(row);
+      return;
+    }
+
+    if (RESTART_APP_KEYS.includes(key)) {
+      await restartStack(row);
+      return;
+    }
+
+    if (OPEN_APP_KEYS.includes(key)) {
+      openStack(row);
+      return;
+    }
+
+    if (FORGET_KEYS.includes(key)) {
+      forgetStack(row);
+    }
+  };
+
   const toggleProxy = async () => {
     if (probe.state === 'other') {
       flash(`port ${PROXY_PORT} is used by another program. Press p to pick another`, 'warn');
@@ -2298,6 +2482,7 @@ const liveCommand = async () => {
     const inside = width - 2 - BOX_INSIDE_MARGIN * 2;
 
     return stackRows({
+      rows: treeRows(),
       list,
       selectedIndex,
     }).map((row, index) => {
@@ -2771,6 +2956,16 @@ const liveCommand = async () => {
       return PORT_FOOTER_KEYS;
     }
 
+    const row = selectedRow();
+
+    if (row?.kind === 'stack') {
+      return [['enter', row.runningCount > 0 ? 'stop stack' : 'start stack'], ['space', 'fold'], ['r', 'restart all'], ['e', 'edit apps'], ['x x', 'forget'], ['?', 'more'], ['q', 'quit']];
+    }
+
+    if (row?.kind === 'loose') {
+      return LOOSE_FOOTER_KEYS;
+    }
+
     return FOOTER_KEYS;
   };
 
@@ -2949,7 +3144,7 @@ const liveCommand = async () => {
   };
 
   const moveSelection = (step) => {
-    const count = appList().length;
+    const count = treeRows().length;
 
     if (count === 0) {
       return;
@@ -3032,8 +3227,8 @@ const liveCommand = async () => {
       apps = readApps();
 
       if (added.length > 0) {
-        selectedIndex = Math.max(0, appList().findIndex((listed) => {
-          return listed.name === added[0].name;
+        selectedIndex = Math.max(0, treeRows().findIndex((row) => {
+          return row.app?.name === added[0].name;
         }));
         flash(`added ${added.length}. Press enter to start ${added[0].name}`, 'ok');
       }
@@ -3158,7 +3353,7 @@ const liveCommand = async () => {
     }
 
     if (/^[1-9]$/.test(key)) {
-      selectedIndex = Math.min(Number(key) - 1, Math.max(0, appList().length - 1));
+      selectedIndex = Math.min(Number(key) - 1, Math.max(0, treeRows().length - 1));
       return;
     }
 
@@ -3169,6 +3364,16 @@ const liveCommand = async () => {
 
     if (RESTART_PROXY_KEYS.includes(key)) {
       await restartProxy();
+      return;
+    }
+
+    const row = selectedRow();
+
+    if (row && row.kind !== 'app') {
+      await handleStackKey({
+        key,
+        row,
+      });
       return;
     }
 
