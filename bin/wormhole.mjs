@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import { STATUS_PATH, VERSION_HEADER, startProxy } from '../lib/proxy.mjs';
 import { clashFor, describeFolder, devScriptName, isViteScript, nvmNodeBin, nvmrcVersion, readDevScript, readScript, readViteBase, scanFolders } from '../lib/scan.mjs';
-import { SHARE_PORT, backgroundPid, browseShares, shareAddresses, listShare, readLastBorrow, relayPort, resolveShare, saveLastBorrow, shareName, startBackground, startShare, stopBackground } from '../lib/share.mjs';
+import { SHARE_PORT, backgroundPid, browseShares, isExplicitAddress, shareAddresses, listShare, parseShareAddress, readLastBorrow, relayPort, resolveShare, saveLastBorrow, shareName, startBackground, startShare, stopBackground } from '../lib/share.mjs';
 import { SPIRAL_CENTER_ROW, createBanner } from '../lib/spiral.mjs';
 import { buildGroupRows, deleteGroup, groupAction, logNamesFor, readFoldedGroups, readGroups, renameGroup, saveGroup, toggleFold } from '../lib/groups.mjs';
 import { cachedBranch } from '../lib/git.mjs';
@@ -4573,15 +4573,22 @@ const shareCommand = async () => {
 };
 
 const findShareAddress = async (target) => {
-  const isAddress = Boolean(target) && /[.:]/.test(target);
+  if (target && isExplicitAddress(target)) {
+    return parseShareAddress(target);
+  }
 
-  if (isAddress) {
-    const [host, port] = target.split(/:(?=\d+$)/);
+  if (target) {
+    const address = await resolveShare(target);
 
-    return {
-      host,
-      port: Number(port ?? SHARE_PORT),
-    };
+    if (address) {
+      return address;
+    }
+
+    if (target.includes('.')) {
+      return parseShareAddress(target);
+    }
+
+    fail(`could not find ${target} on this network`);
   }
 
   const names = await browseShares();
@@ -4590,16 +4597,14 @@ const findShareAddress = async (target) => {
     fail('no one nearby is sharing. They run wormhole share, or you run wormhole borrow <their address>.');
   }
 
-  const name = target ?? (names.length === 1 ? names[0] : null);
-
-  if (!name) {
+  if (names.length > 1) {
     fail(`several people are sharing: ${names.join(', ')}. Run wormhole borrow <name>.`);
   }
 
-  const address = await resolveShare(name);
+  const address = await resolveShare(names[0]);
 
   if (!address) {
-    fail(`could not find ${name} on this network`);
+    fail(`could not find ${names[0]} on this network`);
   }
 
   return address;
@@ -4914,9 +4919,19 @@ if (VERSION_FLAGS.includes(commandName)) {
   process.exit(0);
 }
 
+const errorText = (error) => {
+  if (error.message) {
+    return error.message;
+  }
+
+  const inner = (error.errors ?? []).map(errorText).filter(Boolean);
+
+  return inner.length > 0 ? inner.join('; ') : String(error.code ?? error);
+};
+
 const runSafely = (run) => {
   Promise.resolve().then(run).catch((error) => {
-    fail(error.message);
+    fail(errorText(error));
   });
 };
 
