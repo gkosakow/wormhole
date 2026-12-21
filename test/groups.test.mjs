@@ -7,7 +7,7 @@ import { test } from 'node:test';
 
 process.env.WORMHOLE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'wormhole-groups-'));
 
-const { buildGroupRows, deleteGroup, readFoldedGroups, readGroups, renameGroup, saveGroup, toggleFold } = await import('../lib/groups.mjs');
+const { buildGroupRows, deleteGroup, groupAction, logNamesFor, readFoldedGroups, readGroups, renameGroup, saveGroup, toggleFold } = await import('../lib/groups.mjs');
 
 const APP_NAMES = ['web', 'api', 'worker'];
 
@@ -369,4 +369,34 @@ test('starting a group counts a running worker with no port as up', () => {
 
   assert.equal(result.code, 0, result.output);
   assert.ok(Date.now() - startedAt < WORKER_START_LIMIT_MS);
+});
+
+const groupRow = (statuses) => {
+  const members = statuses.map((status, index) => {
+    return listItem(`app${index}`, status);
+  });
+
+  return {
+    kind: 'group',
+    name: 'shop',
+    members,
+    runningCount: members.filter((member) => {
+      return member.status !== 'stopped';
+    }).length,
+  };
+};
+
+test('enter starts a group until every member is up, then stops it', () => {
+  assert.equal(groupAction(groupRow(['stopped', 'stopped'])), 'start');
+  assert.equal(groupAction(groupRow(['running', 'stopped'])), 'start');
+  assert.equal(groupAction(groupRow(['running', 'starting'])), 'stop');
+});
+
+test('logs follow every app in a selected group, or the selected app', () => {
+  assert.deepEqual(logNamesFor(groupRow(['running', 'stopped'])), ['app0', 'app1']);
+  assert.deepEqual(logNamesFor({
+    kind: 'app',
+    app: listItem('web'),
+  }), ['web']);
+  assert.equal(logNamesFor(undefined), null);
 });

@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { STATUS_PATH, VERSION_HEADER, startProxy } from '../lib/proxy.mjs';
 import { clashFor, describeFolder, devScriptName, isViteScript, nvmNodeBin, nvmrcVersion, readDevScript, readScript, readViteBase, scanFolders } from '../lib/scan.mjs';
 import { SPIRAL_CENTER_ROW, createBanner } from '../lib/spiral.mjs';
-import { buildGroupRows, deleteGroup, readFoldedGroups, readGroups, renameGroup, saveGroup, toggleFold } from '../lib/groups.mjs';
+import { buildGroupRows, deleteGroup, groupAction, logNamesFor, readFoldedGroups, readGroups, renameGroup, saveGroup, toggleFold } from '../lib/groups.mjs';
 import { appRgb, createLogReader, fitToWidth, followAppLogs, padToWidth, paintApp, prefixFor, wrapToWidth } from '../lib/watch.mjs';
 import {
   APP_LOGS_DIRECTORY,
@@ -2274,6 +2274,20 @@ const liveCommand = async () => {
     return selectedRow()?.app;
   };
 
+  const logTarget = () => {
+    const row = selectedRow();
+    const names = logNamesFor(row);
+
+    if (!names) {
+      return null;
+    }
+
+    return {
+      names,
+      label: row.kind === 'group' ? row.name : row.app.name,
+    };
+  };
+
   const flash = (text, tone = 'info') => {
     isDirty = true;
     message = {
@@ -2418,7 +2432,7 @@ const liveCommand = async () => {
   };
 
   const toggleGroup = async (row) => {
-    if (row.runningCount > 0) {
+    if (groupAction(row) === 'stop') {
       for (const member of row.members) {
         if (member.status !== 'stopped') {
           await stopApp(member);
@@ -2429,11 +2443,15 @@ const liveCommand = async () => {
       return;
     }
 
-    for (const member of row.members) {
+    const stopped = row.members.filter((member) => {
+      return member.status === 'stopped';
+    });
+
+    for (const member of stopped) {
       startApp(member);
     }
 
-    flash(`starting ${row.name} (${row.members.length} ${row.members.length === 1 ? 'app' : 'apps'})...`);
+    flash(`starting ${row.name} (${stopped.length} ${stopped.length === 1 ? 'app' : 'apps'})...`);
   };
 
   const restartGroup = async (row) => {
@@ -2622,7 +2640,7 @@ const liveCommand = async () => {
     return `  ${color.dim(message.text)}`;
   };
 
-  const logTitle = (app) => {
+  const logTitle = () => {
     const back = logsBack();
 
     if (showLogs && back > 0) {
@@ -2633,8 +2651,10 @@ const liveCommand = async () => {
       return `${color.bold(color.accent('logs'))} ${color.dim('[hidden]')}`;
     }
 
-    if (logMode === 'selected' && app) {
-      return `${color.bold(color.accent('logs'))} ${color.dim(`[${app.name}]`)}`;
+    const target = logTarget();
+
+    if (logMode === 'selected' && target) {
+      return `${color.bold(color.accent('logs'))} ${color.dim(`[${target.label}]`)}`;
     }
 
     return `${color.bold(color.accent('logs'))} ${color.dim('[all]')}`;
@@ -2655,18 +2675,22 @@ const liveCommand = async () => {
       return color.faint('→: newer   g: live   c: clear');
     }
 
-    return color.faint(`tab: ${logMode === 'all' ? 'one app' : 'all'}   ← →: scroll   c: clear`);
+    const oneLabel = selectedRow()?.kind === 'group' ? 'this group' : 'one app';
+
+    return color.faint(`tab: ${logMode === 'all' ? oneLabel : 'all'}   ← →: scroll   c: clear`);
   };
 
   const shownLogs = (params) => {
-    const { app, list } = params;
+    const { list } = params;
 
     const stackNames = new Set(list.map((listed) => {
       return listed.name;
     }));
 
+    const targetNames = logTarget()?.names ?? [];
+
     return logBuffer.filter((entry) => {
-      const isShown = logMode === 'all' || entry.name === app?.name;
+      const isShown = logMode === 'all' || targetNames.includes(entry.name);
 
       return isShown && stackNames.has(entry.name);
     });
@@ -2704,7 +2728,6 @@ const liveCommand = async () => {
     const { direction, isPage } = params;
 
     const entries = shownLogs({
-      app: selectedApp(),
       list: appList(),
     });
     const lowestAnchor = firstFullAnchor(entries);
@@ -2732,7 +2755,6 @@ const liveCommand = async () => {
     }
 
     const entries = shownLogs({
-      app: selectedApp(),
       list: appList(),
     });
 
@@ -2742,7 +2764,6 @@ const liveCommand = async () => {
   const logLines = (params) => {
     const {
       rowCount,
-      app,
       columns,
       list,
     } = params;
@@ -2754,7 +2775,6 @@ const liveCommand = async () => {
     logRows = rowCount;
 
     const entries = shownLogs({
-      app,
       list,
     });
     const end = anchorIndex(entries) + 1;
@@ -2811,7 +2831,7 @@ const liveCommand = async () => {
       return `  ${color.bold(color.accent('keys'))}`;
     }
 
-    return logTitle(app);
+    return logTitle();
   };
 
   const helpRows = () => {
@@ -3085,7 +3105,7 @@ const liveCommand = async () => {
     const row = selectedRow();
 
     if (row?.kind === 'group') {
-      return [['enter', row.runningCount > 0 ? 'stop group' : 'start group'], ['space', 'fold'], ['r', 'restart group'], ['e', 'edit group'], ['x x', 'forget'], ['?', 'more'], ['q', 'quit']];
+      return [['enter', groupAction(row) === 'stop' ? 'stop group' : 'start group'], ['space', 'fold'], ['r', 'restart group'], ['e', 'edit group'], ['x x', 'forget'], ['?', 'more'], ['q', 'quit']];
     }
 
     return FOOTER_KEYS;
@@ -3121,7 +3141,6 @@ const liveCommand = async () => {
 
     return logLines({
       rowCount: bodyRows,
-      app,
       columns,
       list,
     });
@@ -3501,15 +3520,16 @@ const liveCommand = async () => {
     }
   };
 
-  const clearLogs = (app) => {
-    const isSelectedOnly = logMode === 'selected' && app;
+  const clearLogs = () => {
+    const target = logTarget();
+    const isSelectedOnly = logMode === 'selected' && target;
     const kept = logBuffer.filter((entry) => {
-      return isSelectedOnly && entry.name !== app.name;
+      return isSelectedOnly && !target.names.includes(entry.name);
     });
 
     logBuffer.splice(0, logBuffer.length, ...kept);
     logAnchor = null;
-    flash(isSelectedOnly ? `cleared ${app.name} logs` : 'cleared logs', 'ok');
+    flash(isSelectedOnly ? `cleared ${target.label} logs` : 'cleared logs', 'ok');
   };
 
   const logScrollFor = (key) => {
@@ -3614,7 +3634,7 @@ const liveCommand = async () => {
     }
 
     if (CLEAR_LOGS_KEYS.includes(key)) {
-      clearLogs(app);
+      clearLogs();
       return;
     }
 

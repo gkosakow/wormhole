@@ -53,3 +53,5 @@ A frontend often needs two APIs and sometimes a worker. Starting four apps one a
 - Tests: config read and write, membership toggling, dropping missing members, name clash with an app.
 
 **Rename.** Named sets are called groups in the UI, CLI, config (`groups`, `foldedGroups`) and docs, since the main pane is already titled "stack".
+
+**Later changes.** `enter` on a partly running group starts its stopped apps; only a fully running group stops. In one-app log mode, a selected group shows all its apps' logs, titled with the group's name.

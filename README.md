@@ -36,7 +36,7 @@ Running `pnpm dev` in an app's folder works too, and the app shows up in the con
 
 ## Groups
 
-A group is a named set of apps that start and stop together, like a frontend, two APIs and a worker. Press `n` in the control center, name it, tick its apps with `space` and press `enter`. Apps then sit under their group in the list. Select the group's row and press `enter` to start or stop all of it, `space` to fold it, `e` to change its apps. An app can be in more than one group, so `shop` and `shop-with-worker` can share the same APIs.
+A group is a named set of apps that start and stop together, like a frontend, two APIs and a worker. Press `n` in the control center, name it, tick its apps with `space` and press `enter`. Apps then sit under their group in the list. Select the group's row and press `enter` to start whatever in it is stopped (or stop it all once everything is up), `space` to fold it, `e` to change its apps. With a group selected, `tab` shows just its apps' logs. An app can be in more than one group, so `shop` and `shop-with-worker` can share the same APIs.
 
 From a terminal: `wormhole group shop web orders-api auth-api`, then `wormhole start shop`.
 
