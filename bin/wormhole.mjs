@@ -12,6 +12,7 @@ import { STATUS_PATH, VERSION_HEADER, startProxy } from '../lib/proxy.mjs';
 import { clashFor, describeFolder, devScriptName, isViteScript, nvmNodeBin, nvmrcVersion, readDevScript, readScript, readViteBase, scanFolders } from '../lib/scan.mjs';
 import { SPIRAL_CENTER_ROW, createBanner } from '../lib/spiral.mjs';
 import { buildGroupRows, deleteGroup, groupAction, logNamesFor, readFoldedGroups, readGroups, renameGroup, saveGroup, toggleFold } from '../lib/groups.mjs';
+import { cachedBranch } from '../lib/git.mjs';
 import { appRgb, createLogReader, fitToWidth, followAppLogs, padToWidth, paintApp, prefixFor, wrapToWidth } from '../lib/watch.mjs';
 import {
   APP_LOGS_DIRECTORY,
@@ -58,6 +59,7 @@ const SIGNAL_EXIT_CODE = 128;
 const CRASH_SEARCH_LINES = 40;
 const CRASH_LINE_LENGTH = 120;
 const CRASH_ROW_LENGTH = 60;
+const GIT_BRANCH_ROW_LENGTH = 28;
 const ERROR_PATTERN = /error|failed|exception|cannot|not found|EADDRINUSE|ERR!/i;
 const WATCH_BACKLOG_LINES = 10;
 const APP_LOG_MAX_BYTES = 10 * 1024 * 1024;
@@ -1170,6 +1172,7 @@ const statusJson = (params) => {
         port: app.route?.port || null,
         pid: app.route?.pid ?? null,
         directory: app.directory,
+        branch: cachedBranch(app.directory),
       };
     }),
     groups: readGroups().map((group) => {
@@ -1555,6 +1558,12 @@ const groupHeader = (row) => {
   return `${fold} ${mark} ${color.bold(row.name)}  ${summary}`;
 };
 
+const gitBranchFor = (app) => {
+  const gitBranch = cachedBranch(app.directory) ?? '';
+
+  return gitBranch.length > GIT_BRANCH_ROW_LENGTH ? `${gitBranch.slice(0, GIT_BRANCH_ROW_LENGTH - 1)}…` : gitBranch;
+};
+
 const appRowText = (params) => {
   const {
     app,
@@ -1562,6 +1571,7 @@ const appRowText = (params) => {
     isSelected,
     nameWidth,
     whereWidth,
+    gitBranchWidth,
   } = params;
 
   const paddedName = app.name.padEnd(nameWidth);
@@ -1579,7 +1589,9 @@ const appRowText = (params) => {
     stopped: isCrashed ? color.red(`crashed: ${app.crash.slice(0, CRASH_ROW_LENGTH)}`) : color.dim('stopped'),
   }[app.status];
 
-  return `${mark} ${isStopped ? color.dim(name) : name}  ${kindPill(kindFor(app))}  ${paintedWhere}  ${state}`;
+  const gitBranch = gitBranchWidth > 0 ? `${color.faint(gitBranchFor(app).padEnd(gitBranchWidth))}  ` : '';
+
+  return `${mark} ${isStopped ? color.dim(name) : name}  ${kindPill(kindFor(app))}  ${paintedWhere}  ${gitBranch}${state}`;
 };
 
 const stackRows = (params) => {
@@ -1599,6 +1611,9 @@ const stackRows = (params) => {
   }));
   const whereWidth = Math.max(0, ...appsShown.map((app) => {
     return whereFor(app).length;
+  }));
+  const gitBranchWidth = Math.max(0, ...appsShown.map((app) => {
+    return gitBranchFor(app).length;
   }));
   const hasNested = rows.some((row) => {
     return row.kind === 'app' && row.groupName !== null;
@@ -1625,6 +1640,7 @@ const stackRows = (params) => {
       isSelected,
       nameWidth: row.groupName === null ? flatNameWidth : nameWidth,
       whereWidth,
+      gitBranchWidth,
     })}`;
   });
 };
@@ -2333,7 +2349,10 @@ const liveCommand = async () => {
       }
     }
 
-    const snapshot = JSON.stringify([routes, apps, groups, folded, probe.state, probe.version, [...starting.keys()], Math.floor(Date.now() / MINUTE_MS)]);
+    const gitBranches = apps.map((app) => {
+      return cachedBranch(app.directory);
+    });
+    const snapshot = JSON.stringify([routes, apps, gitBranches, groups, folded, probe.state, probe.version, [...starting.keys()], Math.floor(Date.now() / MINUTE_MS)]);
 
     if (snapshot !== lastSnapshot) {
       lastSnapshot = snapshot;

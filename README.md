@@ -32,7 +32,7 @@ exec zsh
 2. Select one and press `enter` to start it, `o` to open it.
 3. For Vite apps sharing the port, give each its own `base` in `vite.config.ts`, like `base: '/admin/'`. One app can keep `/`. When a second app wants a path that's taken, it runs on its own port instead (`app  :5173` in the stack).
 
-Running `pnpm dev` in an app's folder works too, and the app shows up in the control center. Apps keep running after the control center closes. `wormhole stop` stops everything. When an app crashes, the stack marks it `✕ crashed` with its error line until its next start.
+Running `pnpm dev` in an app's folder works too, and the app shows up in the control center. Apps keep running after the control center closes. `wormhole stop` stops everything. When an app crashes, the stack marks it `✕ crashed` with its error line until its next start. Each row also shows the git branch the app's folder is on, so a stale checkout stands out.
 
 ## Groups
 
