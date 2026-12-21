@@ -3903,7 +3903,7 @@ const watchCommand = () => {
 
 const hookBody = (stamp) => {
   const toolFunctions = HOOKED_TOOLS.map((tool) => {
-    return `${tool}() {\n  _wormhole_dev ${tool} "$@"\n}`;
+    return `${tool}() {\n  wormhole_dev ${tool} "$@"\n}`;
   });
 
   return [
@@ -3912,7 +3912,7 @@ const hookBody = (stamp) => {
     `  node "${SCRIPT_PATH}" "$@"`,
     '}',
     '',
-    '_wormhole_dev() {',
+    'wormhole_dev() {',
     '  local tool=$1',
     '  shift',
     '',
