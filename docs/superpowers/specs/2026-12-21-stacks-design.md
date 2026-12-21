@@ -27,7 +27,7 @@ A frontend often needs two APIs and sometimes a worker. Starting four apps one a
 
 **Storage.** `~/.wormhole/config.json` gets `stacks: { "<name>": ["app", ...] }` and `foldedStacks: ["<name>", ...]`. Members that are no longer registered are skipped when a stack runs and dropped on the next write. A stack whose last member is removed is deleted. A stack can't take the name of an app.
 
-**TUI list (mockup B).** Apps sit nested under their stack's header row, in tree form (`├` `└`). Apps in no stack sit under a final "no stack" group, which is hidden when there are no stacks, so today's flat list is unchanged until you make one. An app in two stacks shows under both. Headers and app rows share one selection and `1` to `9` numbering.
+**TUI list (mockup B).** Apps sit nested under their stack's header row, in tree form (`├` `└`). Apps in no stack follow the stacks as plain flat rows, with no group header, so today's list is unchanged until you make a stack. An app in two stacks shows under both. Headers and app rows share one selection and `1` to `9` numbering.
 - Header row: `▾ ◆ planner  3/4 up` when open, `▸ ◇ planner-full  stopped · 5 apps` when folded. `◆` = any member up.
 - `space` on a header folds or unfolds it, and the fold is saved.
 - `enter` on a header: if any member is running, stop them all; otherwise start them all. `r` restarts every member. `o` opens the first member that is an app. `x` `x` forgets the stack, not its apps.

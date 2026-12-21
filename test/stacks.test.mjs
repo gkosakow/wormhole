@@ -116,7 +116,7 @@ test('builds a flat list when there are no stacks', () => {
   }), ['app api null', 'app web null']);
 });
 
-test('nests members, repeats shared apps, groups the rest', () => {
+test('nests members, repeats shared apps, lists the rest flat', () => {
   const rows = buildStackRows({
     list: [listItem('x', 'running'), listItem('y'), listItem('z')],
     stacks: [
@@ -132,7 +132,8 @@ test('nests members, repeats shared apps, groups the rest', () => {
     folded: [],
   });
 
-  assert.deepEqual(rows.map(describeRow), ['stack a 1', 'app x', 'app y last', 'stack b 0', 'app y last', 'loose', 'app z last']);
+  assert.deepEqual(rows.map(describeRow), ['stack a 1', 'app x', 'app y last', 'stack b 0', 'app y last', 'app z']);
+  assert.equal(rows.at(-1).stackName, null);
 });
 
 test('folds a stack to its header', () => {

@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { STATUS_PATH, VERSION_HEADER, startProxy } from '../lib/proxy.mjs';
 import { clashFor, describeFolder, devScriptName, isViteScript, nvmNodeBin, nvmrcVersion, readDevScript, readScript, readViteBase, scanFolders } from '../lib/scan.mjs';
 import { SPIRAL_CENTER_ROW, createBanner } from '../lib/spiral.mjs';
-import { LOOSE_GROUP, buildStackRows, deleteStack, readFoldedStacks, readStacks, renameStack, saveStack, toggleFold } from '../lib/stacks.mjs';
+import { buildStackRows, deleteStack, readFoldedStacks, readStacks, renameStack, saveStack, toggleFold } from '../lib/stacks.mjs';
 import { appRgb, createLogReader, fitToWidth, followAppLogs, padToWidth, paintApp, prefixFor, wrapToWidth } from '../lib/watch.mjs';
 import {
   APP_LOGS_DIRECTORY,
@@ -319,7 +319,6 @@ const FOLDER_FOOTER_KEYS = [['enter', 'scan'], ['tab', 'complete'], ['esc', 'can
 const PORT_FOOTER_KEYS = [['enter', 'save'], ['esc', 'cancel']];
 const STACK_PICKER_FOOTER_KEYS = [['space', 'pick'], ['enter', 'save'], ['n', 'rename'], ['esc', 'cancel']];
 const STACK_NAME_FOOTER_KEYS = [['enter', 'next'], ['esc', 'cancel']];
-const LOOSE_FOOTER_KEYS = [['space', 'fold'], ['n', 'new stack'], ['?', 'more'], ['q', 'quit']];
 const PILL_WIDTH = 9;
 const FOOTER_INDENT = '  ';
 const FOOTER_SEPARATOR = '   ';
@@ -1602,9 +1601,10 @@ const stackRows = (params) => {
   const whereWidth = Math.max(0, ...appsShown.map((app) => {
     return whereFor(app).length;
   }));
-  const isTree = rows.some((row) => {
-    return row.kind !== 'app';
+  const hasNested = rows.some((row) => {
+    return row.kind === 'app' && row.stackName !== null;
   });
+  const flatNameWidth = hasNested ? nameWidth + TREE_BRANCH_WIDTH : nameWidth;
 
   return rows.map((row, index) => {
     const isSelected = index === selectedIndex;
@@ -1616,11 +1616,7 @@ const stackRows = (params) => {
       return `${lead}${stackHeader(row)}`;
     }
 
-    if (row.kind === 'loose') {
-      return `${lead}${color.accent(row.isFolded ? '▸' : '▾')}   ${color.dim('no stack')}`;
-    }
-
-    const branch = isTree ? `  ${color.faint(row.isLast ? '└' : '├')} ` : '';
+    const branch = row.stackName === null ? '' : `  ${color.faint(row.isLast ? '└' : '├')} `;
 
     return `${lead}${branch}${appRowText({
       app: row.app,
@@ -1628,7 +1624,7 @@ const stackRows = (params) => {
         return listed.name === row.app.name;
       }),
       isSelected,
-      nameWidth,
+      nameWidth: row.stackName === null ? flatNameWidth : nameWidth,
       whereWidth,
     })}`;
   });
@@ -1658,6 +1654,8 @@ const proxyStateLine = (params) => {
 
   return `${color.green('● live')}  ${color.blue(shownProxyUrl())}${separator}${counts}${separator}${color.faint('w: stop')}`;
 };
+
+const TREE_BRANCH_WIDTH = 4;
 
 const STACK_MARKS = {
   up: '◆',
@@ -2486,7 +2484,7 @@ const liveCommand = async () => {
   };
 
   const foldRow = (row) => {
-    toggleFold(row.kind === 'loose' ? LOOSE_GROUP : row.name);
+    toggleFold(row.name);
     folded = readFoldedStacks();
     isDirty = true;
   };
@@ -2496,10 +2494,6 @@ const liveCommand = async () => {
 
     if (PICK_KEYS.includes(key)) {
       foldRow(row);
-      return;
-    }
-
-    if (row.kind === 'loose') {
       return;
     }
 
@@ -3092,10 +3086,6 @@ const liveCommand = async () => {
 
     if (row?.kind === 'stack') {
       return [['enter', row.runningCount > 0 ? 'stop stack' : 'start stack'], ['space', 'fold'], ['r', 'restart all'], ['e', 'edit apps'], ['x x', 'forget'], ['?', 'more'], ['q', 'quit']];
-    }
-
-    if (row?.kind === 'loose') {
-      return LOOSE_FOOTER_KEYS;
     }
 
     return FOOTER_KEYS;
