@@ -17,21 +17,23 @@ A frontend often needs two APIs and sometimes a worker. Starting four apps one a
 
 ## Approaches
 
-- **A. Named stacks in `config.json`, editable from the TUI and CLI (picked).** One setup, then one keypress. Membership in more than one stack handles optional members.
+- **A. Named stacks in `config.json`, editable from the TUI and CLI (picked).** One setup, then one keypress. Membership in more than one stack handles optional members. Of the mocked list layouts (stacks section above apps, apps nested under stacks, stack tabs), nested was picked; of the editing flows (type a name per app, tick apps per stack), the checklist was picked.
 - B. Group by parent folder automatically. Rejected: APIs and workers sit in separate repos, and you can't leave a member out.
 - C. Like A, but defined from the CLI only. Rejected: you'd have to leave the control center to set one up.
 
 ## Design
 
-**Wording.** "stack" now means a named set. The list header in the TUI and in `status` changes from "stack" to "apps". The tagline and help intro ("your whole stack") stay as they are.
+**Wording.** "stack" now means a named set. The list box keeps its "stack" title, since it now shows stacks. The tagline and help intro stay.
 
-**Storage.** `~/.wormhole/config.json` gets `stacks: { "<name>": ["app", ...] }`. Members that are no longer registered are skipped when a stack runs and dropped on the next write. A stack whose last member is removed is deleted. A stack can't take the name of an app.
+**Storage.** `~/.wormhole/config.json` gets `stacks: { "<name>": ["app", ...] }` and `foldedStacks: ["<name>", ...]`. Members that are no longer registered are skipped when a stack runs and dropped on the next write. A stack whose last member is removed is deleted. A stack can't take the name of an app.
 
-**TUI.**
-- Stack rows sit above the app rows and share the same selection and `1` to `9` numbering. A row reads `shop  stack  3 apps  2/3 up`.
-- `enter` on a stack: if any member is running, stop them all. Otherwise start them all.
-- `r` restarts every member. `o` opens the first member that is an app. `x` `x` forgets the stack, not its apps.
-- `g` on an app row opens a stack-name prompt (the same kind of text input as the scan folder prompt, showing existing stack names). `enter` adds the app to that stack, creating the stack if it's new, or takes it out if it's already a member.
+**TUI list (mockup B).** Apps sit nested under their stack's header row, in tree form (`├` `└`). Apps in no stack sit under a final "no stack" group, which is hidden when there are no stacks, so today's flat list is unchanged until you make one. An app in two stacks shows under both. Headers and app rows share one selection and `1` to `9` numbering.
+- Header row: `▾ ◆ planner  3/4 up` when open, `▸ ◇ planner-full  stopped · 5 apps` when folded. `◆` = any member up.
+- `space` on a header folds or unfolds it, and the fold is saved.
+- `enter` on a header: if any member is running, stop them all; otherwise start them all. `r` restarts every member. `o` opens the first member that is an app. `x` `x` forgets the stack, not its apps.
+- On an app row, every key works as it does today.
+
+**TUI editing (mockup Edit 2).** `e` on a stack header opens a checklist of every registered app, with the members ticked, the same picker as the scan screen. `space` ticks, `enter` saves, `n` renames, `esc` cancels. Saving with nothing ticked deletes the stack. `n` from the list opens a name prompt for a new stack, then the same checklist. There's no per-app `g` key.
 
 **CLI.**
 - `wormhole stack` lists stacks and their members.
