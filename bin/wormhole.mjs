@@ -31,6 +31,7 @@ import {
   buildAppList,
   claimRoute,
   clearCrash,
+  codeStamp,
   codeVersion,
   isAlive,
   isPending,
@@ -308,6 +309,7 @@ const NEW_GROUP_KEYS = ['n'];
 const BACKSPACE_KEYS = ['\x7f', '\b'];
 const MAX_PORT_DIGITS = 5;
 const SHARE_KEYS = ['s'];
+const INVITE_KEYS = ['i'];
 const BORROW_KEYS = ['b'];
 const BORROW_PORT_OFFSET = Number(process.env.WORMHOLE_BORROW_OFFSET ?? 0);
 const BORROWED_DIRECTORY_PREFIX = '/borrowed from ';
@@ -1769,6 +1771,7 @@ const HELP_LINES = [
   ['p', 'change the proxy port'],
   ['s', 'share your running apps with people on this network, or stop'],
   ['b', "pick which of a teammate's running apps to borrow"],
+  ['i', 'copy an invite for a teammate while sharing'],
   ['enter on ↪', 'give back one borrowed app'],
   ['?  or  esc', 'show or hide this help'],
   ['q', 'quit (apps keep running, `wormhole stop` stops them)'],
@@ -2219,7 +2222,7 @@ const createBorrowPicker = (params) => {
   });
   const picked = new Set(borrowedNames.filter((name) => {
     return items.some((item) => {
-      return item.name === name && !item.clash;
+      return item.name === name;
     });
   }));
   let cursor = 0;
@@ -2246,13 +2249,12 @@ const createBorrowPicker = (params) => {
       const pointer = index === cursor ? color.accent('▸') : ' ';
       const where = color.dim(item.where.padEnd(whereWidth));
 
-      if (item.clash) {
-        return `  ${pointer} ${color.faint('[-]')} ${color.dim(item.name.padEnd(nameWidth))}  ${kindPill(item.kind)}  ${where}  ${color.yellow(`yours is running (${item.clash})`)}`;
-      }
+      const isPicked = picked.has(item.name);
+      const box = isPicked ? color.green('[x]') : color.dim('[ ]');
+      const clashNote = isPicked ? color.yellow(`stops your ${item.clash}`) : color.dim(`yours is running (${item.clash})`);
+      const note = item.clash ? `  ${clashNote}` : '';
 
-      const box = picked.has(item.name) ? color.green('[x]') : color.dim('[ ]');
-
-      return `  ${pointer} ${box} ${item.name.padEnd(nameWidth)}  ${kindPill(item.kind)}  ${where}`;
+      return `  ${pointer} ${box} ${item.name.padEnd(nameWidth)}  ${kindPill(item.kind)}  ${where}${note}`;
     });
     const done = doneRow(cursor === items.length);
 
@@ -2263,10 +2265,6 @@ const createBorrowPicker = (params) => {
   };
 
   const toggle = (item) => {
-    if (item.clash) {
-      return;
-    }
-
     if (picked.has(item.name)) {
       picked.delete(item.name);
       return;
@@ -2331,6 +2329,13 @@ const createBorrowPicker = (params) => {
         return picked.has(item.name);
       }).map((item) => {
         return item.name;
+      });
+    },
+    stopsYours: () => {
+      return items.filter((item) => {
+        return picked.has(item.name) && item.clash;
+      }).map((item) => {
+        return item.clash;
       });
     },
   };
@@ -2525,6 +2530,8 @@ const liveCommand = async () => {
   let borrowWaiting = null;
   let borrowAttempt = 0;
   let approvalRequest = null;
+  const startedCodeStamp = codeStamp();
+  let isOutdated = false;
   let nearbyNames = null;
   let nearbyAddresses = new Map();
   let nearbyChecking = 0;
@@ -2661,6 +2668,24 @@ const liveCommand = async () => {
 
     pollBorrowRequests();
     pollBorrowEnded();
+
+    if (!isOutdated && codeStamp() !== startedCodeStamp) {
+      isOutdated = true;
+      isDirty = true;
+    }
+  };
+
+  const reloadControlCenter = async () => {
+    await restartProxy();
+
+    if (typeof process.execve !== 'function') {
+      flash('wormhole was updated. Quit with q and run wormhole again', 'warn');
+      return;
+    }
+
+    process.stdout.write(`${FOCUS_REPORTING_OFF}${CURSOR_SHOW}${ALT_SCREEN_OFF}`);
+    process.stdin.setRawMode?.(false);
+    process.execve(process.execPath, [process.execPath, ...process.argv.slice(1)], process.env);
   };
 
   const startApp = (app) => {
@@ -3282,8 +3307,20 @@ const liveCommand = async () => {
     if (action === 'save') {
       const { address, code, shareName: fromName } = borrowPicker;
       const names = borrowPicker.picked();
+      const toStop = borrowPicker.stopsYours();
 
       borrowPicker = null;
+
+      for (const name of toStop) {
+        const yours = appList().find((listed) => {
+          return listed.name === name;
+        });
+
+        if (yours) {
+          await stopApp(yours);
+        }
+      }
+
       await applyBorrow({
         address,
         code,
@@ -3451,11 +3488,34 @@ const liveCommand = async () => {
   };
 
   const statusHint = () => {
-    const proxyKey = probe.state === 'proxy' ? 'w: stop' : 'w: start';
-    const shareKey = backgroundPid('share') ? 's: stop sharing' : 's: share';
-    const borrowKey = backgroundPid('borrow') ? 'b: change' : 'b: borrow';
+    const isSharing = Boolean(backgroundPid('share'));
+    const keys = [
+      isOutdated ? 'u: reload' : '',
+      probe.state === 'proxy' ? 'w: stop' : 'w: start',
+      isSharing ? 's: stop sharing' : 's: share',
+      isSharing ? 'i: copy invite' : '',
+      backgroundPid('borrow') ? 'b: change' : 'b: borrow',
+    ].filter(Boolean);
 
-    return color.faint(`${proxyKey}   ${shareKey}   ${borrowKey}`);
+    return color.faint(keys.join('   '));
+  };
+
+  const copyInvite = () => {
+    if (!backgroundPid('share')) {
+      flash('press s to share first', 'warn');
+      return;
+    }
+
+    const invite = `wormhole borrow ${shareAddresses()[0] ?? shareName()} --code ${readShareCode()}`;
+
+    try {
+      execFileSync('pbcopy', {
+        input: invite,
+      });
+      flash(`copied: ${invite}`, 'ok');
+    } catch {
+      flash(`send them: ${invite}`, 'ok');
+    }
   };
 
   const logHint = () => {
@@ -3571,6 +3631,13 @@ const liveCommand = async () => {
     }
 
     logRows = rowCount;
+
+    const selectedBorrowed = logMode === 'selected' ? selectedApp() : null;
+    const borrowedFrom = selectedBorrowed ? borrowedFromFor(selectedBorrowed) : null;
+
+    if (borrowedFrom) {
+      return ['', `  ${color.dim(`${selectedBorrowed.name} runs on ${borrowedFrom}'s machine, so its logs are there.`)}`];
+    }
 
     const entries = shownLogs({
       list,
@@ -4025,7 +4092,8 @@ const liveCommand = async () => {
     })];
     const isCollapsed = !showLogs && !scanPicker && scanFolderInput === null && borrowInput === null && borrowWaiting === null && !approvalRequest && !borrowPicker && !groupPicker && groupNameInput === null && !showHelp;
     const logRoom = isCollapsed ? 0 : LIVE_MIN_LOG_ROWS;
-    const statusLines = [proxyStateText({
+    const updateLines = isOutdated ? [color.yellow('◐ wormhole was updated, press u to reload')] : [];
+    const statusLines = [...updateLines, proxyStateText({
       probe,
       runningCount: list.filter((listed) => {
         return listed.status === 'running';
@@ -4541,8 +4609,18 @@ const liveCommand = async () => {
       return;
     }
 
+    if (RESTART_PROXY_KEYS.includes(key) && isOutdated) {
+      await reloadControlCenter();
+      return;
+    }
+
     if (RESTART_PROXY_KEYS.includes(key)) {
       await restartProxy();
+      return;
+    }
+
+    if (INVITE_KEYS.includes(key)) {
+      copyInvite();
       return;
     }
 
