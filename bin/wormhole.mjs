@@ -5012,7 +5012,7 @@ const updateFromNpm = () => {
 
 const updateFromGit = () => {
   const folder = CODE_DIRECTORY.replace(os.homedir(), '~');
-  const localChanges = runQuietly('git', ['-C', CODE_DIRECTORY, 'status', '--porcelain']);
+  const localChanges = runQuietly('git', ['-C', CODE_DIRECTORY, 'status', '--porcelain', '--untracked-files=no']);
 
   if (localChanges) {
     fail(`${folder} has local changes, so it can't be updated safely. Commit or discard them, then run wormhole update again.`);
