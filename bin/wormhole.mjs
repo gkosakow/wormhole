@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { STATUS_PATH, VERSION_HEADER, startProxy } from '../lib/proxy.mjs';
 import { clashFor, describeFolder, devScriptName, isViteScript, nvmNodeBin, nvmrcVersion, readDevScript, readScript, readViteBase, scanFolders } from '../lib/scan.mjs';
 import { SHARE_PORT, answerBorrowRequest, readBorrowStatus, askThroughFiles, askToBorrow, backgroundPid, canReach, pingShare, readBorrowEnded, readBorrowRequests, readShareClients, saveBorrowEnded, saveBorrowStatus, createPairingCode, normalizeCode, readSavedCode, saveCodeFor, readBorrowCode, readShareCode, saveShareCode, browseShares, isExplicitAddress, shareAddresses, listShare, parseShareAddress, readBorrowAddress, readBorrowFrom, readLastBorrow, saveBorrow, relayPort, resolveShare, saveLastBorrow, shareName, startBackground, startShare, stopBackground } from '../lib/share.mjs';
+import { MOUSE_OFF, MOUSE_ON, createMouseReader } from '../lib/mouse.mjs';
 import { SPIRAL_CENTER_ROW, createBanner } from '../lib/spiral.mjs';
 import { buildGroupRows, deleteGroup, groupAction, logNamesFor, readFoldedGroups, readGroups, renameGroup, saveGroup, toggleFold } from '../lib/groups.mjs';
 import { cachedBranch } from '../lib/git.mjs';
@@ -265,8 +266,8 @@ const LIVE_LOG_POLL_MS = 500;
 const MINUTE_MS = 60 * 1000;
 const PROBE_EVERY_REFRESHES = 3;
 const MAX_PATCH_BRIDGE = 3;
-const ALT_SCREEN_ON = '\x1b[?1049h\x1b[?1007l';
-const ALT_SCREEN_OFF = '\x1b[?1007h\x1b[?1049l';
+const ALT_SCREEN_ON = `\x1b[?1049h\x1b[?1007l${MOUSE_ON}`;
+const ALT_SCREEN_OFF = `${MOUSE_OFF}\x1b[?1007h\x1b[?1049l`;
 const CURSOR_HIDE = '\x1b[?25l';
 const FOCUS_REPORTING_ON = '\x1b[?1004h';
 const FOCUS_REPORTING_OFF = '\x1b[?1004l';
@@ -287,6 +288,7 @@ const LOG_LINE_FORWARD_KEYS = ['\x1b[C'];
 const LOG_PAGE_BACK_KEYS = ['\x1b[1;2D', '\x1b[5~'];
 const LOG_PAGE_FORWARD_KEYS = ['\x1b[1;2C', '\x1b[6~'];
 const CLEAR_LOGS_KEYS = ['c'];
+const MOUSE_KEYS = ['y'];
 const LOG_LIVE_KEYS = ['\x1b[F', '\x1b[4~', 'g', 'G'];
 const UP_ARROW_KEYS = ['\x1b[A'];
 const DOWN_ARROW_KEYS = ['\x1b[B'];
@@ -1763,6 +1765,8 @@ const HELP_LINES = [
   ['tab', 'logs for every app, or only the selected one'],
   ['←  →', 'scroll logs one line back or forward'],
   ['shift ←  →', 'scroll logs half a screen'],
+  ['mouse wheel', 'scroll logs'],
+  ['y', 'free the mouse to select and copy text, y again to lock it'],
   ['g  or  esc', 'jump logs back to live'],
   ['c', 'clear the logs pane (log files keep everything)'],
   ['l', 'show or hide logs'],
@@ -2545,6 +2549,8 @@ const liveCommand = async () => {
   let keyQueue = Promise.resolve();
   let logSequence = 0;
   let logAnchor = null;
+  let isMouseLocked = true;
+  const readMouse = createMouseReader();
   let logRows = 1;
   let logTextWidth = 0;
 
@@ -4453,6 +4459,30 @@ const liveCommand = async () => {
     flash(isSelectedOnly ? `cleared ${target.label} logs` : 'cleared logs', 'ok');
   };
 
+  const toggleMouse = () => {
+    isMouseLocked = !isMouseLocked;
+    process.stdout.write(isMouseLocked ? MOUSE_ON : MOUSE_OFF);
+    flash(isMouseLocked ? 'scrolling is locked to wormhole again' : 'drag to select text. Press y to lock scrolling again', 'ok');
+  };
+
+  const scrollWithWheel = (linesUp) => {
+    const isPicking = scanPicker || scanFolderInput !== null || groupPicker || groupNameInput !== null || portInput !== null;
+    const isBorrowing = borrowInput !== null || borrowWaiting !== null || borrowPicker || approvalRequest;
+
+    if (!showLogs || showHelp || isPicking || isBorrowing) {
+      return;
+    }
+
+    for (let line = 0; line < Math.abs(linesUp); line += 1) {
+      scrollLogs({
+        direction: linesUp > 0 ? -1 : 1,
+        isPage: false,
+      });
+    }
+
+    isDirty = true;
+  };
+
   const logScrollFor = (key) => {
     if (LOG_LINE_BACK_KEYS.includes(key) || LOG_PAGE_BACK_KEYS.includes(key)) {
       return {
@@ -4584,6 +4614,11 @@ const liveCommand = async () => {
       return;
     }
 
+    if (MOUSE_KEYS.includes(key)) {
+      toggleMouse();
+      return;
+    }
+
     if (CLEAR_LOGS_KEYS.includes(key)) {
       clearLogs();
       return;
@@ -4687,7 +4722,11 @@ const liveCommand = async () => {
     process.stdin.setRawMode(true);
     process.stdin.resume();
     process.stdin.on('data', (data) => {
-      const input = data.toString();
+      const { keys: input, linesUp } = readMouse(data.toString());
+
+      if (linesUp !== 0) {
+        scrollWithWheel(linesUp);
+      }
 
       if (input.includes(FOCUS_OUT)) {
         isFocused = false;
