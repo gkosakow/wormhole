@@ -32,9 +32,5 @@
     "reverse-proxy",
     "monorepo",
     "oauth"
-  ],
-  "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.3",
-    "zod": "^4.6.7"
-  }
+  ]
 }

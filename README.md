@@ -48,12 +48,6 @@ Press `s` to share your running apps. A teammate on the same wifi presses `b` an
 
 Anyone who wants to borrow needs your OK or your code. Each share gets a new code, and a machine that guesses wrong 5 times is shut out until you share again. Nothing is encrypted on the wire, so turn sharing off on public wifi.
 
-## Message a teammate's agent
-
-Your coding agent can message a teammate's agent through wormhole, for example to ask for a change in their checkout for a PR. With Claude Code installed, `wormhole install` sets it up: it adds the `wormhole mcp` server and a prompt hook, and `wormhole uninstall` removes both. Restart open Claude sessions to pick it up.
-
-Your agent gets `send_message`, `check_messages` and `reply`. A message reaches your teammate's wormhole, which shows them the full text with allow or deny. Only allowed messages reach their agent, the next time it checks messages, and a denied one comes back to you as declined. Messages need the teammate to be sharing, and the first one asks them to let you connect. A message is tagged with the repo your agent is working in. When they allow it, they pick which of their running agents gets it, with the agent in the same repo picked by default.
-
 ## Keys
 
 | Key | Action |
@@ -91,7 +85,6 @@ Your agent gets `send_message`, `check_messages` and `reply`. A message reaches 
 | `wormhole port [number]` | Show or change the proxy port (default 3000) |
 | `wormhole share` | Let people on this network borrow your running apps |
 | `wormhole borrow [name\|address] [app...] [--code <code>]` | Use a teammate's running apps as if they ran here |
-| `wormhole mcp` | Run the MCP server that lets your agent message teammates' agents |
 | `wormhole doctor` | Check the setup and every app for common problems |
 | `WORMHOLE=0 pnpm dev` | Run one app without wormhole |
 

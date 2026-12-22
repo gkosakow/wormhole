@@ -12,10 +12,10 @@ import { fileURLToPath } from 'node:url';
 
 import { STATUS_PATH, VERSION_HEADER, startProxy } from '../lib/proxy.mjs';
 import { clashFor, describeFolder, devScriptName, isViteScript, nvmNodeBin, nvmrcVersion, readDevScript, readScript, readViteBase, scanFolders } from '../lib/scan.mjs';
-import { SHARE_PORT, isMessageFor, readAgents, readInbox, savePeer, updateInboxMessage, writeOutbox, answerBorrowRequest, readBorrowStatus, askThroughFiles, askToBorrow, backgroundPid, canReach, pingShare, readBorrowEnded, readBorrowRequests, readShareClients, saveBorrowEnded, saveBorrowStatus, createPairingCode, normalizeCode, readSavedCode, saveCodeFor, readBorrowCode, readShareCode, saveShareCode, browseShares, isExplicitAddress, shareAddresses, listShare, parseShareAddress, readBorrowAddress, readBorrowFrom, readLastBorrow, saveBorrow, relayPort, resolveShare, saveLastBorrow, shareName, startBackground, startShare, stopBackground } from '../lib/share.mjs';
+import { SHARE_PORT, answerBorrowRequest, readBorrowStatus, askThroughFiles, askToBorrow, backgroundPid, canReach, pingShare, readBorrowEnded, readBorrowRequests, readShareClients, saveBorrowEnded, saveBorrowStatus, createPairingCode, normalizeCode, readSavedCode, saveCodeFor, readBorrowCode, readShareCode, saveShareCode, browseShares, isExplicitAddress, shareAddresses, listShare, parseShareAddress, readBorrowAddress, readBorrowFrom, readLastBorrow, saveBorrow, relayPort, resolveShare, saveLastBorrow, shareName, startBackground, startShare, stopBackground } from '../lib/share.mjs';
 import { SPIRAL_CENTER_ROW, createBanner } from '../lib/spiral.mjs';
 import { buildGroupRows, deleteGroup, groupAction, logNamesFor, readFoldedGroups, readGroups, renameGroup, saveGroup, toggleFold } from '../lib/groups.mjs';
-import { cachedBranch, readRepo } from '../lib/git.mjs';
+import { cachedBranch } from '../lib/git.mjs';
 import { appRgb, createLogReader, fitToWidth, followAppLogs, padToWidth, paintApp, prefixFor, wrapToWidth } from '../lib/watch.mjs';
 import {
   APP_LOGS_DIRECTORY,
@@ -314,7 +314,6 @@ const BORROW_KEYS = ['b'];
 const BORROW_PORT_OFFSET = Number(process.env.WORMHOLE_BORROW_OFFSET ?? 0);
 const BORROWED_DIRECTORY_PREFIX = '/borrowed from ';
 const BORROW_SETTLE_MS = 3000;
-const MESSAGE_INDENT = 4;
 const BORROW_CHECK_MS = 2000;
 const BORROW_MAX_MISSES = 2;
 const SERVICE_PORT_POLL_MS = 1000;
@@ -1708,14 +1707,6 @@ const shareStateLines = () => {
     lines.push(`${color.accent('↪ borrowing')}  ${color.dim('from')} ${readBorrowFrom()}`);
   }
 
-  const allowedWaiting = readInbox().filter((message) => {
-    return message.status === 'allowed' && !message.isDelivered;
-  }).length;
-
-  if (allowedWaiting > 0) {
-    lines.push(`${color.accent('✉')} ${allowedWaiting} ${allowedWaiting === 1 ? 'message' : 'messages'} ${color.dim('allowed, waiting for your agent to check messages')}`);
-  }
-
   return lines;
 };
 
@@ -2668,9 +2659,7 @@ const liveCommand = async () => {
     const gitBranches = apps.map((app) => {
       return cachedBranch(app.directory);
     });
-    const snapshot = JSON.stringify([routes, apps, gitBranches, groups, folded, probe.state, probe.version, [...starting.keys()], Math.floor(Date.now() / MINUTE_MS), readBorrowStatus(), readShareClients(), readInbox().map((message) => {
-      return `${message.id}:${message.status}:${message.isDelivered ? 1 : 0}`;
-    })]);
+    const snapshot = JSON.stringify([routes, apps, gitBranches, groups, folded, probe.state, probe.version, [...starting.keys()], Math.floor(Date.now() / MINUTE_MS), readBorrowStatus(), readShareClients()]);
 
     if (snapshot !== lastSnapshot) {
       lastSnapshot = snapshot;
@@ -3145,14 +3134,6 @@ const liveCommand = async () => {
       return null;
     });
 
-    if (share) {
-      savePeer({
-        name: share.name,
-        address,
-        key,
-      });
-    }
-
     if (!isCurrent()) {
       return;
     }
@@ -3207,28 +3188,8 @@ const liveCommand = async () => {
     return String(address ?? '').replace(/^::ffff:/, '');
   };
 
-  const pendingApprovals = () => {
-    const borrowRequests = backgroundPid('share') ? readBorrowRequests().map((request) => {
-      return {
-        ...request,
-        kind: 'borrow',
-      };
-    }) : [];
-    const messages = readInbox().filter((message) => {
-      return message.status === 'pending';
-    }).map((message) => {
-      return {
-        ...message,
-        kind: 'message',
-        name: message.from,
-      };
-    });
-
-    return [...borrowRequests, ...messages];
-  };
-
   const pollBorrowRequests = () => {
-    const pending = pendingApprovals();
+    const pending = backgroundPid('share') ? readBorrowRequests() : [];
 
     if (approvalRequest && !pending.some((request) => {
       return request.id === approvalRequest.id;
@@ -3240,68 +3201,13 @@ const liveCommand = async () => {
     if (!approvalRequest && pending.length > 0) {
       approvalRequest = {
         ...pending[0],
-        targets: pending[0].kind === 'message' ? messageTargets(pending[0]) : [],
         cursor: 0,
       };
       isDirty = true;
     }
   };
 
-  const messageTargets = (message) => {
-    const agents = readAgents().sort((first, second) => {
-      const firstMatches = Boolean(message.repo) && first.repo === message.repo;
-      const secondMatches = Boolean(message.repo) && second.repo === message.repo;
-
-      return Number(secondMatches) - Number(firstMatches) || first.folder.localeCompare(second.folder);
-    });
-
-    if (agents.length > 0) {
-      return agents;
-    }
-
-    return [null];
-  };
-
-  const approvalOptionCount = () => {
-    return approvalRequest.kind === 'message' ? approvalRequest.targets.length + 1 : 2;
-  };
-
-  const isDenyChoice = () => {
-    return approvalRequest.cursor === approvalOptionCount() - 1;
-  };
-
-  const answerMessage = (isAllowed) => {
-    const { id, from, targets, cursor } = approvalRequest;
-    const target = isAllowed ? targets[cursor] : null;
-
-    updateInboxMessage({
-      id,
-      changes: {
-        status: isAllowed ? 'allowed' : 'denied',
-        agentPid: target?.pid ?? null,
-      },
-    });
-
-    if (!isAllowed) {
-      writeOutbox({
-        to: from,
-        inReplyTo: id,
-        isDenied: true,
-      });
-    }
-
-    const where = target ? `your agent in ${path.basename(target.folder)}` : 'the next agent you open in that repo';
-
-    flash(isAllowed ? `passed ${from}'s message to ${where}. It sees it next time it checks messages` : `declined ${from}'s message`, isAllowed ? 'ok' : 'info');
-  };
-
   const answerApproval = (isAllowed) => {
-    if (approvalRequest.kind === 'message') {
-      answerMessage(isAllowed);
-      approvalRequest = null;
-      return;
-    }
-
     answerBorrowRequest({
       id: approvalRequest.id,
       isAllowed,
@@ -3316,100 +3222,29 @@ const liveCommand = async () => {
       return;
     }
 
-    const count = approvalOptionCount();
-
-    if (UP_KEYS.includes(key)) {
-      approvalRequest.cursor = (approvalRequest.cursor - 1 + count) % count;
-      return;
-    }
-
-    if (DOWN_KEYS.includes(key)) {
-      approvalRequest.cursor = (approvalRequest.cursor + 1) % count;
+    if (UP_KEYS.includes(key) || DOWN_KEYS.includes(key)) {
+      approvalRequest.cursor = approvalRequest.cursor === 0 ? 1 : 0;
       return;
     }
 
     if (ENTER_KEYS.includes(key)) {
-      answerApproval(!isDenyChoice());
+      answerApproval(approvalRequest.cursor === 0);
     }
   };
 
-  const approvalChoice = (params) => {
-    const { label, index } = params;
-
-    return approvalRequest.cursor === index ? `  ${color.accent('▸')} ${color.bold(color.accent(label))}` : `    ${color.dim(label)}`;
-  };
-
-  const messageApprovalRows = (params) => {
-    const { columns, height } = params;
-
-    const textWidth = Math.max(1, columns - MESSAGE_INDENT * 2);
-    const textRows = approvalRequest.text.split('\n').flatMap((line) => {
-      return wrapToWidth({
-        text: line,
-        width: textWidth,
-        maxRows: Infinity,
-      });
-    });
-    const about = approvalRequest.repo ? color.dim(`  about ${approvalRequest.repo}`) : '';
-    const header = ['', `    ${color.accent('✉')} ${color.bold(approvalRequest.from)}${color.dim("'s agent")} ${color.dim(`(${cleanAddress(approvalRequest.address)})`)} says:${about}`, ''];
-    const { repo, targets } = approvalRequest;
-    const folderWidth = Math.max(0, ...targets.map((target) => {
-      return target ? path.basename(target.folder).length : 0;
-    }));
-    const targetChoices = targets.map((target, index) => {
-      if (!target) {
-        return approvalChoice({
-          label: `allow, for the next agent I open${repo ? ` in ${repo}` : ''}`,
-          index,
-        });
-      }
-
-      const isSameRepo = Boolean(repo) && target.repo === repo;
-      const branch = cachedBranch(target.folder) ?? '';
-      const lead = index === 0 ? 'allow, pass to' : '              ';
-
-      return approvalChoice({
-        label: `${lead}  ${path.basename(target.folder).padEnd(folderWidth)}  ${branch}${isSameRepo ? '   same repo' : ''}`,
-        index,
-      });
-    });
-    const footer = [
-      '',
-      ...targetChoices,
-      approvalChoice({
-        label: 'deny',
-        index: targets.length,
-      }),
-    ];
-    const room = Math.max(1, height - header.length - footer.length - 1);
-    const shown = textRows.slice(0, room);
-    const hiddenCount = textRows.length - shown.length;
-    const hiddenNote = hiddenCount > 0 ? [`    ${color.yellow(`+${hiddenCount} more lines don't fit. Make the terminal taller to read it all before allowing`)}`] : [];
-
-    return [...header, ...shown.map((row) => {
-      return `    ${row}`;
-    }), ...hiddenNote, ...footer];
-  };
-
-  const approvalRows = (params) => {
-    if (approvalRequest.kind === 'message') {
-      return messageApprovalRows(params);
-    }
+  const approvalRows = () => {
+    const choice = (label, index) => {
+      return approvalRequest.cursor === index ? `  ${color.accent('▸')} ${color.bold(color.accent(label))}` : `    ${color.dim(label)}`;
+    };
 
     return [
       '',
-      `    ${color.bold(approvalRequest.name)} ${color.dim(`(${cleanAddress(approvalRequest.address)})`)} wants to connect: borrow your running apps and message your agent`,
+      `    ${color.bold(approvalRequest.name)} ${color.dim(`(${cleanAddress(approvalRequest.address)})`)} wants to borrow your running apps`,
       '',
-      approvalChoice({
-        label: 'allow',
-        index: 0,
-      }),
-      approvalChoice({
-        label: 'deny',
-        index: 1,
-      }),
+      choice('allow', 0),
+      choice('deny', 1),
       '',
-      `    ${color.dim('once allowed, they can reach your running apps and send messages you approve one by one, until you stop sharing')}`,
+      `    ${color.dim('once allowed, they can reach your running apps until you stop sharing')}`,
     ];
   };
 
@@ -3862,7 +3697,7 @@ const liveCommand = async () => {
     }
 
     if (approvalRequest) {
-      return `  ${color.bold(color.accent(approvalRequest.kind === 'message' ? 'message for your agent' : 'connect request'))}`;
+      return `  ${color.bold(color.accent('borrow request'))}`;
     }
 
     if (borrowWaiting !== null) {
@@ -4202,10 +4037,7 @@ const liveCommand = async () => {
     }
 
     if (approvalRequest) {
-      return approvalRows({
-        columns,
-        height: Math.max(0, bodyRows),
-      }).slice(0, Math.max(0, bodyRows));
+      return approvalRows().slice(0, Math.max(0, bodyRows));
     }
 
     if (borrowWaiting !== null) {
@@ -5278,138 +5110,6 @@ const linkSkill = () => {
   say(`linked the agent skill into ${SKILL_LINK.replace(os.homedir(), '~')}`);
 };
 
-const CLAUDE_SETTINGS = path.join(CLAUDE_DIRECTORY, 'settings.json');
-const HOOK_COMMAND = `"${process.execPath}" "${SCRIPT_PATH}" hook`;
-
-const hasClaude = () => {
-  try {
-    execFileSync('claude', ['--version'], { stdio: 'ignore' });
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-const isOurHook = (entry) => {
-  return (entry?.hooks ?? []).some((hook) => {
-    return /wormhole(\.mjs"?)? hook$/.test(hook?.command ?? '');
-  });
-};
-
-const editClaudeSettings = (change) => {
-  let settings = {};
-
-  try {
-    settings = JSON.parse(fs.readFileSync(CLAUDE_SETTINGS, 'utf8'));
-  } catch (error) {
-    if (error.code !== 'ENOENT') {
-      say(color.yellow(`couldn't read ${CLAUDE_SETTINGS.replace(os.homedir(), '~')}, so the message hook was left alone`));
-      return false;
-    }
-  }
-
-  const otherHooks = (settings.hooks?.UserPromptSubmit ?? []).filter((entry) => {
-    return !isOurHook(entry);
-  });
-  const promptHooks = change(otherHooks);
-  const hooks = {
-    ...settings.hooks,
-    UserPromptSubmit: promptHooks,
-  };
-
-  if (promptHooks.length === 0) {
-    delete hooks.UserPromptSubmit;
-  }
-
-  fs.writeFileSync(CLAUDE_SETTINGS, `${JSON.stringify({
-    ...settings,
-    hooks,
-  }, null, 2)}\n`);
-
-  return true;
-};
-
-const hasDependencies = () => {
-  try {
-    execFileSync(process.execPath, ['--input-type=module', '-e', "import '@modelcontextprotocol/sdk/server/mcp.js'"], {
-      cwd: CODE_DIRECTORY,
-      stdio: 'ignore',
-    });
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-const installDependencies = () => {
-  if (hasDependencies()) {
-    return true;
-  }
-
-  try {
-    say('installing packages for agent messaging');
-    execFileSync('npm', ['install', '--omit=dev', '--no-audit', '--no-fund'], {
-      cwd: CODE_DIRECTORY,
-      stdio: 'ignore',
-    });
-    return true;
-  } catch {
-    say(color.yellow(`couldn't install packages. Run npm install in ${CODE_DIRECTORY.replace(os.homedir(), '~')}`));
-    return false;
-  }
-};
-
-const linkMessaging = () => {
-  if (!fs.existsSync(CLAUDE_DIRECTORY) || !hasClaude() || !installDependencies()) {
-    return;
-  }
-
-  try {
-    execFileSync('claude', ['mcp', 'remove', '--scope', 'user', 'wormhole'], { stdio: 'ignore' });
-  } catch {
-  }
-
-  try {
-    execFileSync('claude', ['mcp', 'add', '--scope', 'user', 'wormhole', '--', process.execPath, SCRIPT_PATH, 'mcp'], { stdio: 'ignore' });
-    say("added the MCP server so your agent can message teammates' agents");
-  } catch {
-    say(color.yellow('couldn\'t add the MCP server. Run: claude mcp add --scope user wormhole -- wormhole mcp'));
-    return;
-  }
-
-  const isHooked = editClaudeSettings((otherHooks) => {
-    return [...otherHooks, {
-      hooks: [
-        {
-          type: 'command',
-          command: HOOK_COMMAND,
-        },
-      ],
-    }];
-  });
-
-  if (isHooked) {
-    say('added a prompt hook that tells your agent when approved messages are waiting');
-  }
-};
-
-const unlinkMessaging = () => {
-  if (!hasClaude()) {
-    return;
-  }
-
-  try {
-    execFileSync('claude', ['mcp', 'remove', '--scope', 'user', 'wormhole'], { stdio: 'ignore' });
-  } catch {
-  }
-
-  if (fs.existsSync(CLAUDE_SETTINGS)) {
-    editClaudeSettings((otherHooks) => {
-      return otherHooks;
-    });
-  }
-};
-
 const unlinkSkill = () => {
   if (isOurSkillLink()) {
     fs.rmSync(SKILL_LINK, { force: true });
@@ -5623,40 +5323,6 @@ const doctorCommand = async () => {
   process.exitCode = failures.length > 0 ? 1 : 0;
 };
 
-
-const mcpCommand = async () => {
-  const { startMcpServer } = await import('../lib/mcp.mjs');
-
-  await startMcpServer();
-};
-
-const hookCommand = () => {
-  const folder = process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
-  const agent = readAgents().find((candidate) => {
-    return candidate.folder === folder;
-  }) ?? {
-    pid: -1,
-    folder,
-    repo: readRepo(folder),
-  };
-  const waiting = readInbox().filter((message) => {
-    return message.status === 'allowed' && !message.isDelivered && isMessageFor({
-      message,
-      agent,
-    });
-  }).length;
-
-  if (waiting === 0) {
-    return;
-  }
-
-  console.log(JSON.stringify({
-    hookSpecificOutput: {
-      hookEventName: 'UserPromptSubmit',
-      additionalContext: `wormhole: ${waiting} approved ${waiting === 1 ? 'message' : 'messages'} from teammates waiting. Call the wormhole check_messages tool to read them.`,
-    },
-  }));
-};
 
 const askOnTerminal = (request) => {
   const { name, address } = request;
@@ -5983,20 +5649,6 @@ const COMMANDS = [
     run: borrowCommand,
   },
   {
-    name: 'mcp',
-    usage: 'mcp',
-    summary: "Run wormhole's MCP server so your agent can message teammates' agents",
-    details: 'Add it once with: claude mcp add --scope user wormhole -- wormhole mcp. It gives your agent send_message, check_messages and reply. Teammates approve each message in wormhole before their agent sees it.',
-    run: mcpCommand,
-  },
-  {
-    name: 'hook',
-    usage: 'hook',
-    summary: 'Prompt hook that tells your agent when approved messages are waiting',
-    details: 'Add it as a UserPromptSubmit hook in Claude Code settings with the command "wormhole hook". Prints nothing when no messages wait.',
-    run: hookCommand,
-  },
-  {
     name: 'doctor',
     usage: 'doctor',
     summary: 'Check the setup and every app for common problems',
@@ -6035,12 +5687,11 @@ const COMMANDS = [
     name: 'install',
     usage: 'install',
     summary: 'Add the shell hook and put wormhole on PATH',
-    details: `Writes a marked block into your shell rc file and links ${LINK_PATH.replace(os.homedir(), '~')}. With Claude Code installed, also links the agent skill into ~/.claude/skills and adds the messaging MCP server and prompt hook. Safe to run again.`,
+    details: `Writes a marked block into your shell rc file and links ${LINK_PATH.replace(os.homedir(), '~')}. With Claude Code installed, also links the agent skill into ~/.claude/skills. Safe to run again.`,
     run: () => {
       installCommand();
       linkIntoPath();
       linkSkill();
-      linkMessaging();
     },
   },
   {
@@ -6051,7 +5702,6 @@ const COMMANDS = [
     run: async () => {
       unlinkFromPath();
       unlinkSkill();
-      unlinkMessaging();
       await uninstallCommand();
     },
   },
