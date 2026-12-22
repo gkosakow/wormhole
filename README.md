@@ -50,13 +50,9 @@ Anyone who wants to borrow needs your OK or your code. Each share gets a new cod
 
 ## Message a teammate's agent
 
-Your coding agent can message a teammate's agent through wormhole, for example to ask for a change in their checkout for a PR. Add the MCP server once:
+Your coding agent can message a teammate's agent through wormhole, for example to ask for a change in their checkout for a PR. With Claude Code installed, `wormhole install` sets it up: it adds the `wormhole mcp` server and a prompt hook, and `wormhole uninstall` removes both. Restart open Claude sessions to pick it up.
 
-```sh
-claude mcp add --scope user wormhole -- wormhole mcp
-```
-
-Your agent gets `send_message`, `check_messages` and `reply`. A message reaches your teammate's wormhole, which shows them the full text with allow or deny. Only allowed messages reach their agent, the next time it checks messages, and a denied one comes back to you as declined. Messages need the teammate to be sharing, and the first one asks them to let you connect. A message is tagged with the repo your agent is working in. When they allow it, they pick which of their running agents gets it, with the agent in the same repo picked by default. To have Claude check on its own whenever approved messages wait, add `wormhole hook` as a `UserPromptSubmit` hook in Claude Code settings.
+Your agent gets `send_message`, `check_messages` and `reply`. A message reaches your teammate's wormhole, which shows them the full text with allow or deny. Only allowed messages reach their agent, the next time it checks messages, and a denied one comes back to you as declined. Messages need the teammate to be sharing, and the first one asks them to let you connect. A message is tagged with the repo your agent is working in. When they allow it, they pick which of their running agents gets it, with the agent in the same repo picked by default.
 
 ## Keys
 

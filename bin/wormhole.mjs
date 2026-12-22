@@ -5278,6 +5278,108 @@ const linkSkill = () => {
   say(`linked the agent skill into ${SKILL_LINK.replace(os.homedir(), '~')}`);
 };
 
+const CLAUDE_SETTINGS = path.join(CLAUDE_DIRECTORY, 'settings.json');
+const HOOK_COMMAND = `"${process.execPath}" "${SCRIPT_PATH}" hook`;
+
+const hasClaude = () => {
+  try {
+    execFileSync('claude', ['--version'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const isOurHook = (entry) => {
+  return (entry?.hooks ?? []).some((hook) => {
+    return /wormhole(\.mjs"?)? hook$/.test(hook?.command ?? '');
+  });
+};
+
+const editClaudeSettings = (change) => {
+  let settings = {};
+
+  try {
+    settings = JSON.parse(fs.readFileSync(CLAUDE_SETTINGS, 'utf8'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      say(color.yellow(`couldn't read ${CLAUDE_SETTINGS.replace(os.homedir(), '~')}, so the message hook was left alone`));
+      return false;
+    }
+  }
+
+  const otherHooks = (settings.hooks?.UserPromptSubmit ?? []).filter((entry) => {
+    return !isOurHook(entry);
+  });
+  const promptHooks = change(otherHooks);
+  const hooks = {
+    ...settings.hooks,
+    UserPromptSubmit: promptHooks,
+  };
+
+  if (promptHooks.length === 0) {
+    delete hooks.UserPromptSubmit;
+  }
+
+  fs.writeFileSync(CLAUDE_SETTINGS, `${JSON.stringify({
+    ...settings,
+    hooks,
+  }, null, 2)}\n`);
+
+  return true;
+};
+
+const linkMessaging = () => {
+  if (!fs.existsSync(CLAUDE_DIRECTORY) || !hasClaude()) {
+    return;
+  }
+
+  try {
+    execFileSync('claude', ['mcp', 'remove', '--scope', 'user', 'wormhole'], { stdio: 'ignore' });
+  } catch {
+  }
+
+  try {
+    execFileSync('claude', ['mcp', 'add', '--scope', 'user', 'wormhole', '--', process.execPath, SCRIPT_PATH, 'mcp'], { stdio: 'ignore' });
+    say("added the MCP server so your agent can message teammates' agents");
+  } catch {
+    say(color.yellow('couldn\'t add the MCP server. Run: claude mcp add --scope user wormhole -- wormhole mcp'));
+    return;
+  }
+
+  const isHooked = editClaudeSettings((otherHooks) => {
+    return [...otherHooks, {
+      hooks: [
+        {
+          type: 'command',
+          command: HOOK_COMMAND,
+        },
+      ],
+    }];
+  });
+
+  if (isHooked) {
+    say('added a prompt hook that tells your agent when approved messages are waiting');
+  }
+};
+
+const unlinkMessaging = () => {
+  if (!hasClaude()) {
+    return;
+  }
+
+  try {
+    execFileSync('claude', ['mcp', 'remove', '--scope', 'user', 'wormhole'], { stdio: 'ignore' });
+  } catch {
+  }
+
+  if (fs.existsSync(CLAUDE_SETTINGS)) {
+    editClaudeSettings((otherHooks) => {
+      return otherHooks;
+    });
+  }
+};
+
 const unlinkSkill = () => {
   if (isOurSkillLink()) {
     fs.rmSync(SKILL_LINK, { force: true });
@@ -5903,11 +6005,12 @@ const COMMANDS = [
     name: 'install',
     usage: 'install',
     summary: 'Add the shell hook and put wormhole on PATH',
-    details: `Writes a marked block into your shell rc file and links ${LINK_PATH.replace(os.homedir(), '~')}. With Claude Code installed, also links the agent skill into ~/.claude/skills. Safe to run again.`,
+    details: `Writes a marked block into your shell rc file and links ${LINK_PATH.replace(os.homedir(), '~')}. With Claude Code installed, also links the agent skill into ~/.claude/skills and adds the messaging MCP server and prompt hook. Safe to run again.`,
     run: () => {
       installCommand();
       linkIntoPath();
       linkSkill();
+      linkMessaging();
     },
   },
   {
@@ -5918,6 +6021,7 @@ const COMMANDS = [
     run: async () => {
       unlinkFromPath();
       unlinkSkill();
+      unlinkMessaging();
       await uninstallCommand();
     },
   },
