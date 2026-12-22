@@ -5329,8 +5329,38 @@ const editClaudeSettings = (change) => {
   return true;
 };
 
+const hasDependencies = () => {
+  try {
+    execFileSync(process.execPath, ['--input-type=module', '-e', "import '@modelcontextprotocol/sdk/server/mcp.js'"], {
+      cwd: CODE_DIRECTORY,
+      stdio: 'ignore',
+    });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const installDependencies = () => {
+  if (hasDependencies()) {
+    return true;
+  }
+
+  try {
+    say('installing packages for agent messaging');
+    execFileSync('npm', ['install', '--omit=dev', '--no-audit', '--no-fund'], {
+      cwd: CODE_DIRECTORY,
+      stdio: 'ignore',
+    });
+    return true;
+  } catch {
+    say(color.yellow(`couldn't install packages. Run npm install in ${CODE_DIRECTORY.replace(os.homedir(), '~')}`));
+    return false;
+  }
+};
+
 const linkMessaging = () => {
-  if (!fs.existsSync(CLAUDE_DIRECTORY) || !hasClaude()) {
+  if (!fs.existsSync(CLAUDE_DIRECTORY) || !hasClaude() || !installDependencies()) {
     return;
   }
 
