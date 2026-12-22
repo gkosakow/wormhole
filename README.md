@@ -56,7 +56,7 @@ Your coding agent can message a teammate's agent through wormhole, for example t
 claude mcp add --scope user wormhole -- wormhole mcp
 ```
 
-Your agent gets `send_message`, `check_messages` and `reply`. A message reaches your teammate's wormhole, which shows them the full text with allow or deny. Only allowed messages reach their agent, the next time it checks messages, and a denied one comes back to you as declined. Messages need the teammate to be sharing, and the first one asks them to let you connect. To have Claude check on its own whenever approved messages wait, add `wormhole hook` as a `UserPromptSubmit` hook in Claude Code settings.
+Your agent gets `send_message`, `check_messages` and `reply`. A message reaches your teammate's wormhole, which shows them the full text with allow or deny. Only allowed messages reach their agent, the next time it checks messages, and a denied one comes back to you as declined. Messages need the teammate to be sharing, and the first one asks them to let you connect. A message is tagged with the repo your agent is working in. When they allow it, they pick which of their running agents gets it, with the agent in the same repo picked by default. To have Claude check on its own whenever approved messages wait, add `wormhole hook` as a `UserPromptSubmit` hook in Claude Code settings.
 
 ## Keys
 

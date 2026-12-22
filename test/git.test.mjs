@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { cachedBranch, readBranch } from '../lib/git.mjs';
+import { cachedBranch, normalizeRepo, readBranch } from '../lib/git.mjs';
 
 const makeRepo = (head) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'wormhole-repo-'));
@@ -72,4 +72,10 @@ test('re-reads a cached branch once it is a second old', () => {
 
   assert.equal(cachedBranch(repo, 500), 'main');
   assert.equal(cachedBranch(repo, 1000), 'XL-6176');
+});
+
+test('ssh and https remotes of the same repo match', () => {
+  assert.equal(normalizeRepo('git@github.com:GKosakow/wormhole.git'), 'github.com/gkosakow/wormhole');
+  assert.equal(normalizeRepo('https://github.com/gkosakow/wormhole/'), 'github.com/gkosakow/wormhole');
+  assert.equal(normalizeRepo('ssh://git@host:2222/team/x.git'), 'host:2222/team/x');
 });

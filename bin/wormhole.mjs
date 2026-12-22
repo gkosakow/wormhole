@@ -12,10 +12,10 @@ import { fileURLToPath } from 'node:url';
 
 import { STATUS_PATH, VERSION_HEADER, startProxy } from '../lib/proxy.mjs';
 import { clashFor, describeFolder, devScriptName, isViteScript, nvmNodeBin, nvmrcVersion, readDevScript, readScript, readViteBase, scanFolders } from '../lib/scan.mjs';
-import { SHARE_PORT, readInbox, savePeer, updateInboxMessage, writeOutbox, answerBorrowRequest, readBorrowStatus, askThroughFiles, askToBorrow, backgroundPid, canReach, pingShare, readBorrowEnded, readBorrowRequests, readShareClients, saveBorrowEnded, saveBorrowStatus, createPairingCode, normalizeCode, readSavedCode, saveCodeFor, readBorrowCode, readShareCode, saveShareCode, browseShares, isExplicitAddress, shareAddresses, listShare, parseShareAddress, readBorrowAddress, readBorrowFrom, readLastBorrow, saveBorrow, relayPort, resolveShare, saveLastBorrow, shareName, startBackground, startShare, stopBackground } from '../lib/share.mjs';
+import { SHARE_PORT, isMessageFor, readAgents, readInbox, savePeer, updateInboxMessage, writeOutbox, answerBorrowRequest, readBorrowStatus, askThroughFiles, askToBorrow, backgroundPid, canReach, pingShare, readBorrowEnded, readBorrowRequests, readShareClients, saveBorrowEnded, saveBorrowStatus, createPairingCode, normalizeCode, readSavedCode, saveCodeFor, readBorrowCode, readShareCode, saveShareCode, browseShares, isExplicitAddress, shareAddresses, listShare, parseShareAddress, readBorrowAddress, readBorrowFrom, readLastBorrow, saveBorrow, relayPort, resolveShare, saveLastBorrow, shareName, startBackground, startShare, stopBackground } from '../lib/share.mjs';
 import { SPIRAL_CENTER_ROW, createBanner } from '../lib/spiral.mjs';
 import { buildGroupRows, deleteGroup, groupAction, logNamesFor, readFoldedGroups, readGroups, renameGroup, saveGroup, toggleFold } from '../lib/groups.mjs';
-import { cachedBranch } from '../lib/git.mjs';
+import { cachedBranch, readRepo } from '../lib/git.mjs';
 import { appRgb, createLogReader, fitToWidth, followAppLogs, padToWidth, paintApp, prefixFor, wrapToWidth } from '../lib/watch.mjs';
 import {
   APP_LOGS_DIRECTORY,
@@ -3240,19 +3240,45 @@ const liveCommand = async () => {
     if (!approvalRequest && pending.length > 0) {
       approvalRequest = {
         ...pending[0],
+        targets: pending[0].kind === 'message' ? messageTargets(pending[0]) : [],
         cursor: 0,
       };
       isDirty = true;
     }
   };
 
+  const messageTargets = (message) => {
+    const agents = readAgents().sort((first, second) => {
+      const firstMatches = Boolean(message.repo) && first.repo === message.repo;
+      const secondMatches = Boolean(message.repo) && second.repo === message.repo;
+
+      return Number(secondMatches) - Number(firstMatches) || first.folder.localeCompare(second.folder);
+    });
+
+    if (agents.length > 0) {
+      return agents;
+    }
+
+    return [null];
+  };
+
+  const approvalOptionCount = () => {
+    return approvalRequest.kind === 'message' ? approvalRequest.targets.length + 1 : 2;
+  };
+
+  const isDenyChoice = () => {
+    return approvalRequest.cursor === approvalOptionCount() - 1;
+  };
+
   const answerMessage = (isAllowed) => {
-    const { id, from } = approvalRequest;
+    const { id, from, targets, cursor } = approvalRequest;
+    const target = isAllowed ? targets[cursor] : null;
 
     updateInboxMessage({
       id,
       changes: {
         status: isAllowed ? 'allowed' : 'denied',
+        agentPid: target?.pid ?? null,
       },
     });
 
@@ -3264,7 +3290,9 @@ const liveCommand = async () => {
       });
     }
 
-    flash(isAllowed ? `passed ${from}'s message to your agent. It sees it next time it checks messages` : `declined ${from}'s message`, isAllowed ? 'ok' : 'info');
+    const where = target ? `your agent in ${path.basename(target.folder)}` : 'the next agent you open in that repo';
+
+    flash(isAllowed ? `passed ${from}'s message to ${where}. It sees it next time it checks messages` : `declined ${from}'s message`, isAllowed ? 'ok' : 'info');
   };
 
   const answerApproval = (isAllowed) => {
@@ -3288,13 +3316,20 @@ const liveCommand = async () => {
       return;
     }
 
-    if (UP_KEYS.includes(key) || DOWN_KEYS.includes(key)) {
-      approvalRequest.cursor = approvalRequest.cursor === 0 ? 1 : 0;
+    const count = approvalOptionCount();
+
+    if (UP_KEYS.includes(key)) {
+      approvalRequest.cursor = (approvalRequest.cursor - 1 + count) % count;
+      return;
+    }
+
+    if (DOWN_KEYS.includes(key)) {
+      approvalRequest.cursor = (approvalRequest.cursor + 1) % count;
       return;
     }
 
     if (ENTER_KEYS.includes(key)) {
-      answerApproval(approvalRequest.cursor === 0);
+      answerApproval(!isDenyChoice());
     }
   };
 
@@ -3315,16 +3350,35 @@ const liveCommand = async () => {
         maxRows: Infinity,
       });
     });
-    const header = ['', `    ${color.accent('✉')} ${color.bold(approvalRequest.from)}${color.dim("'s agent")} ${color.dim(`(${cleanAddress(approvalRequest.address)})`)} says:`, ''];
+    const about = approvalRequest.repo ? color.dim(`  about ${approvalRequest.repo}`) : '';
+    const header = ['', `    ${color.accent('✉')} ${color.bold(approvalRequest.from)}${color.dim("'s agent")} ${color.dim(`(${cleanAddress(approvalRequest.address)})`)} says:${about}`, ''];
+    const { repo, targets } = approvalRequest;
+    const folderWidth = Math.max(0, ...targets.map((target) => {
+      return target ? path.basename(target.folder).length : 0;
+    }));
+    const targetChoices = targets.map((target, index) => {
+      if (!target) {
+        return approvalChoice({
+          label: `allow, for the next agent I open${repo ? ` in ${repo}` : ''}`,
+          index,
+        });
+      }
+
+      const isSameRepo = Boolean(repo) && target.repo === repo;
+      const branch = cachedBranch(target.folder) ?? '';
+      const lead = index === 0 ? 'allow, pass to' : '              ';
+
+      return approvalChoice({
+        label: `${lead}  ${path.basename(target.folder).padEnd(folderWidth)}  ${branch}${isSameRepo ? '   same repo' : ''}`,
+        index,
+      });
+    });
     const footer = [
       '',
-      approvalChoice({
-        label: 'allow, pass it to my agent',
-        index: 0,
-      }),
+      ...targetChoices,
       approvalChoice({
         label: 'deny',
-        index: 1,
+        index: targets.length,
       }),
     ];
     const room = Math.max(1, height - header.length - footer.length - 1);
@@ -5445,8 +5499,19 @@ const mcpCommand = async () => {
 };
 
 const hookCommand = () => {
+  const folder = process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
+  const agent = readAgents().find((candidate) => {
+    return candidate.folder === folder;
+  }) ?? {
+    pid: -1,
+    folder,
+    repo: readRepo(folder),
+  };
   const waiting = readInbox().filter((message) => {
-    return message.status === 'allowed' && !message.isDelivered;
+    return message.status === 'allowed' && !message.isDelivered && isMessageFor({
+      message,
+      agent,
+    });
   }).length;
 
   if (waiting === 0) {
