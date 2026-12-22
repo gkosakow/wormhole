@@ -52,7 +52,7 @@ Anyone who wants to borrow needs your OK or your code. Each share gets a new cod
 
 | Key | Action |
 | --- | --- |
-| `↑` `↓` or `1` to `9` | Select an app |
+| `↑` `↓`, `1` to `9` or a click | Select an app |
 | `enter` / `r` | Start or stop / restart the app, or every app in the selected group |
 | `n` / `e` | Make a new group / pick the apps in the selected group |
 | `space` | Fold or unfold the selected group |

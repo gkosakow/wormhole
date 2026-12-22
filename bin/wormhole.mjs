@@ -289,6 +289,7 @@ const LOG_PAGE_BACK_KEYS = ['\x1b[1;2D', '\x1b[5~'];
 const LOG_PAGE_FORWARD_KEYS = ['\x1b[1;2C', '\x1b[6~'];
 const CLEAR_LOGS_KEYS = ['c'];
 const MOUSE_KEYS = ['y'];
+const STACK_ROWS_OFFSET = 4;
 const LOG_LIVE_KEYS = ['\x1b[F', '\x1b[4~', 'g', 'G'];
 const UP_ARROW_KEYS = ['\x1b[A'];
 const DOWN_ARROW_KEYS = ['\x1b[B'];
@@ -1765,6 +1766,7 @@ const HELP_LINES = [
   ['tab', 'logs for every app, or only the selected one'],
   ['←  →', 'scroll logs one line back or forward'],
   ['shift ←  →', 'scroll logs half a screen'],
+  ['click', 'select an app or group'],
   ['mouse wheel', 'scroll logs'],
   ['y', 'free the mouse to select and copy text, y again to lock it'],
   ['g  or  esc', 'jump logs back to live'],
@@ -2550,6 +2552,7 @@ const liveCommand = async () => {
   let logSequence = 0;
   let logAnchor = null;
   let isMouseLocked = true;
+  let stackTargets = [];
   const readMouse = createMouseReader();
   let logRows = 1;
   let logTextWidth = 0;
@@ -4159,7 +4162,16 @@ const liveCommand = async () => {
       width: boxWidth,
     })];
     const middle = isCollapsed ? collapsed : [...boxedBody, boxBottom(boxWidth, logHint())];
-    const lines = [...top, ...middle, ...footer].slice(-rows).map((line) => {
+    const allLines = [...top, ...middle, ...footer];
+    const stackStart = top.length - details.length + statusLines.length + STACK_ROWS_OFFSET;
+
+    stackTargets = [...Array(stackStart).fill(null), ...windowRows({
+      lines: [...treeRows().keys()],
+      room: stackRoom,
+      focus: selectedIndex,
+    })].slice(Math.max(0, allLines.length - rows));
+
+    const lines = allLines.slice(-rows).map((line) => {
       return fitToWidth(line, columns - 1);
     });
 
@@ -4465,11 +4477,26 @@ const liveCommand = async () => {
     flash(isMouseLocked ? 'scrolling is locked to wormhole again' : 'drag to select text. Press y to lock scrolling again', 'ok');
   };
 
-  const scrollWithWheel = (linesUp) => {
+  const isOverlayOpen = () => {
     const isPicking = scanPicker || scanFolderInput !== null || groupPicker || groupNameInput !== null || portInput !== null;
     const isBorrowing = borrowInput !== null || borrowWaiting !== null || borrowPicker || approvalRequest;
 
-    if (!showLogs || showHelp || isPicking || isBorrowing) {
+    return Boolean(isPicking || isBorrowing);
+  };
+
+  const clickRow = (row) => {
+    const index = stackTargets[row];
+
+    if (typeof index !== 'number' || isOverlayOpen()) {
+      return;
+    }
+
+    moveSelection(index - selectedIndex);
+    isDirty = true;
+  };
+
+  const scrollWithWheel = (linesUp) => {
+    if (!showLogs || showHelp || isOverlayOpen()) {
       return;
     }
 
@@ -4722,7 +4749,11 @@ const liveCommand = async () => {
     process.stdin.setRawMode(true);
     process.stdin.resume();
     process.stdin.on('data', (data) => {
-      const { keys: input, linesUp } = readMouse(data.toString());
+      const { keys: input, linesUp, clickedRows } = readMouse(data.toString());
+
+      for (const row of clickedRows) {
+        clickRow(row);
+      }
 
       if (linesUp !== 0) {
         scrollWithWheel(linesUp);
