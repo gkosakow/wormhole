@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { SHARE_PORT, checkShareReply, codeMatches, createPairingCode, isExplicitAddress, parseRequestLine, parseShareAddress } from '../lib/share.mjs';
+import { SHARE_PORT, sanitizeMessage, checkShareReply, codeMatches, createPairingCode, isExplicitAddress, parseRequestLine, parseShareAddress } from '../lib/share.mjs';
 
 test('share reads a list request with its code', () => {
   assert.deepEqual(parseRequestLine('LIST 482913'), {
@@ -169,4 +169,26 @@ test('share reads a check-in with the borrowed apps', () => {
     code: 'abc123',
     apps: [],
   });
+});
+
+test('share reads a message request with its length, up to 16 KB', () => {
+  assert.deepEqual(parseRequestLine('MSG abc123 42'), {
+    kind: 'message',
+    code: 'abc123',
+    length: 42,
+  });
+  assert.equal(parseRequestLine('MSG abc123 999999'), null);
+  assert.equal(parseRequestLine('MSG abc123'), null);
+});
+
+test('share reads a replies request', () => {
+  assert.deepEqual(parseRequestLine('REPLIES abc123'), {
+    kind: 'replies',
+    code: 'abc123',
+  });
+});
+
+test('messages lose terminal escapes and hidden characters but keep lines', () => {
+  assert.equal(sanitizeMessage('hi\u001b[2Jthere\r\nnext\tline\u202Eevil'), 'hi[2Jthere\nnext  lineevil');
+  assert.equal(sanitizeMessage('x'.repeat(9000)).length, 8000);
 });

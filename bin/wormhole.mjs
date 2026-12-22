@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 import { STATUS_PATH, VERSION_HEADER, startProxy } from '../lib/proxy.mjs';
 import { clashFor, describeFolder, devScriptName, isViteScript, nvmNodeBin, nvmrcVersion, readDevScript, readScript, readViteBase, scanFolders } from '../lib/scan.mjs';
-import { SHARE_PORT, answerBorrowRequest, readBorrowStatus, askThroughFiles, askToBorrow, backgroundPid, canReach, pingShare, readBorrowEnded, readBorrowRequests, readShareClients, saveBorrowEnded, saveBorrowStatus, createPairingCode, normalizeCode, readSavedCode, saveCodeFor, readBorrowCode, readShareCode, saveShareCode, browseShares, isExplicitAddress, shareAddresses, listShare, parseShareAddress, readBorrowAddress, readBorrowFrom, readLastBorrow, saveBorrow, relayPort, resolveShare, saveLastBorrow, shareName, startBackground, startShare, stopBackground } from '../lib/share.mjs';
+import { SHARE_PORT, readInbox, savePeer, updateInboxMessage, writeOutbox, answerBorrowRequest, readBorrowStatus, askThroughFiles, askToBorrow, backgroundPid, canReach, pingShare, readBorrowEnded, readBorrowRequests, readShareClients, saveBorrowEnded, saveBorrowStatus, createPairingCode, normalizeCode, readSavedCode, saveCodeFor, readBorrowCode, readShareCode, saveShareCode, browseShares, isExplicitAddress, shareAddresses, listShare, parseShareAddress, readBorrowAddress, readBorrowFrom, readLastBorrow, saveBorrow, relayPort, resolveShare, saveLastBorrow, shareName, startBackground, startShare, stopBackground } from '../lib/share.mjs';
 import { SPIRAL_CENTER_ROW, createBanner } from '../lib/spiral.mjs';
 import { buildGroupRows, deleteGroup, groupAction, logNamesFor, readFoldedGroups, readGroups, renameGroup, saveGroup, toggleFold } from '../lib/groups.mjs';
 import { cachedBranch } from '../lib/git.mjs';
@@ -314,6 +314,7 @@ const BORROW_KEYS = ['b'];
 const BORROW_PORT_OFFSET = Number(process.env.WORMHOLE_BORROW_OFFSET ?? 0);
 const BORROWED_DIRECTORY_PREFIX = '/borrowed from ';
 const BORROW_SETTLE_MS = 3000;
+const MESSAGE_INDENT = 4;
 const BORROW_CHECK_MS = 2000;
 const BORROW_MAX_MISSES = 2;
 const SERVICE_PORT_POLL_MS = 1000;
@@ -1707,6 +1708,14 @@ const shareStateLines = () => {
     lines.push(`${color.accent('↪ borrowing')}  ${color.dim('from')} ${readBorrowFrom()}`);
   }
 
+  const allowedWaiting = readInbox().filter((message) => {
+    return message.status === 'allowed' && !message.isDelivered;
+  }).length;
+
+  if (allowedWaiting > 0) {
+    lines.push(`${color.accent('✉')} ${allowedWaiting} ${allowedWaiting === 1 ? 'message' : 'messages'} ${color.dim('allowed, waiting for your agent to check messages')}`);
+  }
+
   return lines;
 };
 
@@ -2659,7 +2668,9 @@ const liveCommand = async () => {
     const gitBranches = apps.map((app) => {
       return cachedBranch(app.directory);
     });
-    const snapshot = JSON.stringify([routes, apps, gitBranches, groups, folded, probe.state, probe.version, [...starting.keys()], Math.floor(Date.now() / MINUTE_MS), readBorrowStatus(), readShareClients()]);
+    const snapshot = JSON.stringify([routes, apps, gitBranches, groups, folded, probe.state, probe.version, [...starting.keys()], Math.floor(Date.now() / MINUTE_MS), readBorrowStatus(), readShareClients(), readInbox().map((message) => {
+      return `${message.id}:${message.status}:${message.isDelivered ? 1 : 0}`;
+    })]);
 
     if (snapshot !== lastSnapshot) {
       lastSnapshot = snapshot;
@@ -3134,6 +3145,14 @@ const liveCommand = async () => {
       return null;
     });
 
+    if (share) {
+      savePeer({
+        name: share.name,
+        address,
+        key,
+      });
+    }
+
     if (!isCurrent()) {
       return;
     }
@@ -3188,8 +3207,28 @@ const liveCommand = async () => {
     return String(address ?? '').replace(/^::ffff:/, '');
   };
 
+  const pendingApprovals = () => {
+    const borrowRequests = backgroundPid('share') ? readBorrowRequests().map((request) => {
+      return {
+        ...request,
+        kind: 'borrow',
+      };
+    }) : [];
+    const messages = readInbox().filter((message) => {
+      return message.status === 'pending';
+    }).map((message) => {
+      return {
+        ...message,
+        kind: 'message',
+        name: message.from,
+      };
+    });
+
+    return [...borrowRequests, ...messages];
+  };
+
   const pollBorrowRequests = () => {
-    const pending = backgroundPid('share') ? readBorrowRequests() : [];
+    const pending = pendingApprovals();
 
     if (approvalRequest && !pending.some((request) => {
       return request.id === approvalRequest.id;
@@ -3207,7 +3246,34 @@ const liveCommand = async () => {
     }
   };
 
+  const answerMessage = (isAllowed) => {
+    const { id, from } = approvalRequest;
+
+    updateInboxMessage({
+      id,
+      changes: {
+        status: isAllowed ? 'allowed' : 'denied',
+      },
+    });
+
+    if (!isAllowed) {
+      writeOutbox({
+        to: from,
+        inReplyTo: id,
+        isDenied: true,
+      });
+    }
+
+    flash(isAllowed ? `passed ${from}'s message to your agent. It sees it next time it checks messages` : `declined ${from}'s message`, isAllowed ? 'ok' : 'info');
+  };
+
   const answerApproval = (isAllowed) => {
+    if (approvalRequest.kind === 'message') {
+      answerMessage(isAllowed);
+      approvalRequest = null;
+      return;
+    }
+
     answerBorrowRequest({
       id: approvalRequest.id,
       isAllowed,
@@ -3232,19 +3298,64 @@ const liveCommand = async () => {
     }
   };
 
-  const approvalRows = () => {
-    const choice = (label, index) => {
-      return approvalRequest.cursor === index ? `  ${color.accent('▸')} ${color.bold(color.accent(label))}` : `    ${color.dim(label)}`;
-    };
+  const approvalChoice = (params) => {
+    const { label, index } = params;
+
+    return approvalRequest.cursor === index ? `  ${color.accent('▸')} ${color.bold(color.accent(label))}` : `    ${color.dim(label)}`;
+  };
+
+  const messageApprovalRows = (params) => {
+    const { columns, height } = params;
+
+    const textWidth = Math.max(1, columns - MESSAGE_INDENT * 2);
+    const textRows = approvalRequest.text.split('\n').flatMap((line) => {
+      return wrapToWidth({
+        text: line,
+        width: textWidth,
+        maxRows: Infinity,
+      });
+    });
+    const header = ['', `    ${color.accent('✉')} ${color.bold(approvalRequest.from)}${color.dim("'s agent")} ${color.dim(`(${cleanAddress(approvalRequest.address)})`)} says:`, ''];
+    const footer = [
+      '',
+      approvalChoice({
+        label: 'allow, pass it to my agent',
+        index: 0,
+      }),
+      approvalChoice({
+        label: 'deny',
+        index: 1,
+      }),
+    ];
+    const room = Math.max(1, height - header.length - footer.length - 1);
+    const shown = textRows.slice(0, room);
+    const hiddenCount = textRows.length - shown.length;
+    const hiddenNote = hiddenCount > 0 ? [`    ${color.yellow(`+${hiddenCount} more lines don't fit. Make the terminal taller to read it all before allowing`)}`] : [];
+
+    return [...header, ...shown.map((row) => {
+      return `    ${row}`;
+    }), ...hiddenNote, ...footer];
+  };
+
+  const approvalRows = (params) => {
+    if (approvalRequest.kind === 'message') {
+      return messageApprovalRows(params);
+    }
 
     return [
       '',
-      `    ${color.bold(approvalRequest.name)} ${color.dim(`(${cleanAddress(approvalRequest.address)})`)} wants to borrow your running apps`,
+      `    ${color.bold(approvalRequest.name)} ${color.dim(`(${cleanAddress(approvalRequest.address)})`)} wants to connect: borrow your running apps and message your agent`,
       '',
-      choice('allow', 0),
-      choice('deny', 1),
+      approvalChoice({
+        label: 'allow',
+        index: 0,
+      }),
+      approvalChoice({
+        label: 'deny',
+        index: 1,
+      }),
       '',
-      `    ${color.dim('once allowed, they can reach your running apps until you stop sharing')}`,
+      `    ${color.dim('once allowed, they can reach your running apps and send messages you approve one by one, until you stop sharing')}`,
     ];
   };
 
@@ -3697,7 +3808,7 @@ const liveCommand = async () => {
     }
 
     if (approvalRequest) {
-      return `  ${color.bold(color.accent('borrow request'))}`;
+      return `  ${color.bold(color.accent(approvalRequest.kind === 'message' ? 'message for your agent' : 'connect request'))}`;
     }
 
     if (borrowWaiting !== null) {
@@ -4037,7 +4148,10 @@ const liveCommand = async () => {
     }
 
     if (approvalRequest) {
-      return approvalRows().slice(0, Math.max(0, bodyRows));
+      return approvalRows({
+        columns,
+        height: Math.max(0, bodyRows),
+      }).slice(0, Math.max(0, bodyRows));
     }
 
     if (borrowWaiting !== null) {
@@ -5324,6 +5438,29 @@ const doctorCommand = async () => {
 };
 
 
+const mcpCommand = async () => {
+  const { startMcpServer } = await import('../lib/mcp.mjs');
+
+  await startMcpServer();
+};
+
+const hookCommand = () => {
+  const waiting = readInbox().filter((message) => {
+    return message.status === 'allowed' && !message.isDelivered;
+  }).length;
+
+  if (waiting === 0) {
+    return;
+  }
+
+  console.log(JSON.stringify({
+    hookSpecificOutput: {
+      hookEventName: 'UserPromptSubmit',
+      additionalContext: `wormhole: ${waiting} approved ${waiting === 1 ? 'message' : 'messages'} from teammates waiting. Call the wormhole check_messages tool to read them.`,
+    },
+  }));
+};
+
 const askOnTerminal = (request) => {
   const { name, address } = request;
 
@@ -5647,6 +5784,20 @@ const COMMANDS = [
     summary: "Use a teammate's running apps as if they ran here",
     details: 'Asks the sharer to let you in, or uses --code with the code they see next to ◉ sharing. Finds teammates running wormhole share on this network, or takes an address. Their apps show up on your proxy and their services on the same ports here. Name apps to borrow only those. Ctrl-c gives them back.',
     run: borrowCommand,
+  },
+  {
+    name: 'mcp',
+    usage: 'mcp',
+    summary: "Run wormhole's MCP server so your agent can message teammates' agents",
+    details: 'Add it once with: claude mcp add --scope user wormhole -- wormhole mcp. It gives your agent send_message, check_messages and reply. Teammates approve each message in wormhole before their agent sees it.',
+    run: mcpCommand,
+  },
+  {
+    name: 'hook',
+    usage: 'hook',
+    summary: 'Prompt hook that tells your agent when approved messages are waiting',
+    details: 'Add it as a UserPromptSubmit hook in Claude Code settings with the command "wormhole hook". Prints nothing when no messages wait.',
+    run: hookCommand,
   },
   {
     name: 'doctor',
